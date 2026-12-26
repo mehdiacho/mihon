@@ -34,7 +34,8 @@ object SettingsLanSyncScreen : SearchableSettings {
         val code by prefs.pairCode.collectAsState()
         val state by server.state.collectAsStateWithLifecycle()
         val links = remember { context.appGraph.lanSyncLinks }
-        val linked by remember { links.changes() }.collectAsStateWithLifecycle(links.all())
+        val initialLinks = remember(links) { links.all() }
+        val linked by remember { links.changes() }.collectAsStateWithLifecycle(initialLinks)
         val profileName by prefs.profileName.collectAsState()
 
         val address = when (val current = state) {
@@ -48,42 +49,26 @@ object SettingsLanSyncScreen : SearchableSettings {
         }
 
         return listOf(
-            Preference.PreferenceItem.SwitchPreference(
-                preference = prefs.enabled,
-                title = stringResource(MR.strings.pref_lan_sync_enable),
-                subtitle = stringResource(MR.strings.pref_lan_sync_enable_summary),
-            ),
-            Preference.PreferenceGroup(
-                title = stringResource(MR.strings.pref_lan_sync_pairing),
-                visible = enabled,
-                preferenceItems = listOf(
-                    Preference.PreferenceItem.TextPreference(
-                        title = stringResource(MR.strings.pref_lan_sync_code),
-                        subtitle = code.chunked(3).joinToString(" ").ifEmpty { "–" },
-                    ),
-                    Preference.PreferenceItem.TextPreference(
-                        title = stringResource(MR.strings.pref_lan_sync_new_code),
-                        subtitle = stringResource(MR.strings.pref_lan_sync_new_code_summary),
-                        onClick = { prefs.newPairCode() },
-                    ),
-                    Preference.PreferenceItem.TextPreference(
-                        title = stringResource(MR.strings.pref_lan_sync_address),
-                        subtitle = address,
-                    ),
-                    Preference.PreferenceItem.InfoPreference(
-                        title = stringResource(MR.strings.pref_lan_sync_info),
-                    ),
-                ),
-            ),
-            // Fork: pairing v2, linking this install to a TachiMana profile on a computer
+            // Primary non-technical pairing flow: Scan QR code right at the top, followed by Linked devices.
             Preference.PreferenceGroup(
                 title = stringResource(MR.strings.pref_lan_sync_links),
                 preferenceItems = listOf(
-                    Preference.PreferenceItem.EditTextPreference(
-                        preference = prefs.profileName,
-                        title = stringResource(MR.strings.pref_lan_sync_profile),
-                        subtitle = profileName.ifBlank { links.profileName },
-                    ),
+                    Preference.PreferenceItem.CustomPreference(
+                        title = stringResource(MR.strings.pref_lan_sync_link_scan),
+                    ) {
+                        var scanning by remember { mutableStateOf(false) }
+                        TextPreferenceWidget(
+                            title = stringResource(MR.strings.pref_lan_sync_link_scan),
+                            subtitle = "Scan the QR code shown in TachiMana on your PC to pair automatically",
+                            onPreferenceClick = { scanning = true },
+                        )
+                        if (scanning) {
+                            LinkComputerDialog(
+                                onDismissRequest = { scanning = false },
+                                autoScan = true,
+                            )
+                        }
+                    },
                     Preference.PreferenceItem.CustomPreference(
                         title = stringResource(MR.strings.pref_lan_sync_link_computer),
                     ) {
@@ -151,8 +136,41 @@ object SettingsLanSyncScreen : SearchableSettings {
                             )
                         }
                     },
+                    Preference.PreferenceItem.EditTextPreference(
+                        preference = prefs.profileName,
+                        title = stringResource(MR.strings.pref_lan_sync_profile),
+                        subtitle = profileName.ifBlank { links.profileName },
+                    ),
                     Preference.PreferenceItem.InfoPreference(
                         title = stringResource(MR.strings.pref_lan_sync_links_info),
+                    ),
+                ),
+            ),
+            // Local LAN server & manual 6-digit pairing code (tucked below the primary QR flow).
+            Preference.PreferenceItem.SwitchPreference(
+                preference = prefs.enabled,
+                title = stringResource(MR.strings.pref_lan_sync_enable),
+                subtitle = stringResource(MR.strings.pref_lan_sync_enable_summary),
+            ),
+            Preference.PreferenceGroup(
+                title = stringResource(MR.strings.pref_lan_sync_pairing),
+                visible = enabled,
+                preferenceItems = listOf(
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(MR.strings.pref_lan_sync_code),
+                        subtitle = code.chunked(3).joinToString(" ").ifEmpty { "–" },
+                    ),
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(MR.strings.pref_lan_sync_new_code),
+                        subtitle = stringResource(MR.strings.pref_lan_sync_new_code_summary),
+                        onClick = { prefs.newPairCode() },
+                    ),
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(MR.strings.pref_lan_sync_address),
+                        subtitle = address,
+                    ),
+                    Preference.PreferenceItem.InfoPreference(
+                        title = stringResource(MR.strings.pref_lan_sync_info),
                     ),
                 ),
             ),

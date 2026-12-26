@@ -74,6 +74,10 @@ object SettingsRemoteStorageScreen : SearchableSettings {
         val port by prefs.port.collectAsState()
         val useHttps by prefs.useHttps.collectAsState()
         val folder by prefs.folder.collectAsState()
+        val fallbackHost by prefs.fallbackHost.collectAsState()
+        val fallbackPort by prefs.fallbackPort.collectAsState()
+        val fallbackUseHttps by prefs.fallbackUseHttps.collectAsState()
+        val fallbackFolder by prefs.fallbackFolder.collectAsState()
         val username by prefs.username.collectAsState()
         val password by prefs.password.collectAsState()
         val cacheSizeMb by prefs.cacheSizeMb.collectAsState()
@@ -90,8 +94,18 @@ object SettingsRemoteStorageScreen : SearchableSettings {
 
         // Check as soon as the screen is opened rather than waiting out the
         // poll interval; arriving here usually means something is wrong.
-        LaunchedEffect(enabled, host, port, useHttps, folder) {
-            if (enabled && host.isNotBlank()) {
+        LaunchedEffect(
+            enabled,
+            host,
+            port,
+            useHttps,
+            folder,
+            fallbackHost,
+            fallbackPort,
+            fallbackUseHttps,
+            fallbackFolder,
+        ) {
+            if (enabled && (host.isNotBlank() || fallbackHost.isNotBlank())) {
                 health.check()
                 // Opening this screen is usually a reaction to something not
                 // having happened, so nudge a queue that may be stalled.
@@ -122,6 +136,25 @@ object SettingsRemoteStorageScreen : SearchableSettings {
                     Preference.PreferenceItem.SwitchPreference(
                         preference = prefs.useHttps,
                         title = stringResource(MR.strings.pref_remote_storage_https),
+                    ),
+                    Preference.PreferenceItem.EditTextPreference(
+                        preference = prefs.fallbackHost,
+                        title = "Remote / Tailscale fallback host",
+                        subtitle = fallbackHost.ifEmpty { "Optional — used automatically when away from home Wi-Fi" },
+                    ),
+                    Preference.PreferenceItem.EditTextPreference(
+                        preference = prefs.fallbackPort,
+                        title = "Fallback port",
+                        subtitle = fallbackPort.ifEmpty { "Default (443 or 80)" },
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = prefs.fallbackUseHttps,
+                        title = "Use HTTPS for fallback endpoint",
+                    ),
+                    Preference.PreferenceItem.EditTextPreference(
+                        preference = prefs.fallbackFolder,
+                        title = "Fallback folder",
+                        subtitle = fallbackFolder.ifEmpty { "Same as primary folder" },
                     ),
                     Preference.PreferenceItem.EditTextPreference(
                         preference = prefs.username,
