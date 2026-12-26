@@ -47,7 +47,11 @@ import tachiyomi.presentation.core.i18n.stringResource
  * from the computer's QR code. Walks through a profile mismatch, then `roles/1`'s questions.
  */
 @Composable
-internal fun LinkComputerDialog(onDismissRequest: () -> Unit, initialInvite: String? = null) {
+internal fun LinkComputerDialog(
+    onDismissRequest: () -> Unit,
+    initialInvite: String? = null,
+    autoScan: Boolean = false,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val linker = remember { context.appGraph.lanSyncLinker }
@@ -68,14 +72,52 @@ internal fun LinkComputerDialog(onDismissRequest: () -> Unit, initialInvite: Str
     val lockedOut = stringResource(MR.strings.pref_lan_sync_link_locked)
     val badAddress = stringResource(MR.strings.pref_lan_sync_link_bad_address)
 
-    fun applyInvite(text: String) {
-        val invite = LanSyncLink.parseInvite(text) ?: return
+    fun applyInvite(text: String, autoLink: Boolean = false) {
+        if (busy) return
+        val invite = LanSyncLink.parseInvite(text)
+        if (invite == null) {
+            if (autoLink) error = badAddress
+            return
+        }
         address = "${invite.host}:${invite.port}"
         invite.code?.let { code = it }
+        if (autoLink && invite.code?.length == 6) {
+            busy = true
+            error = null
+            scope.launch {
+                when (val result = linker.link(invite.host, invite.port, invite.code)) {
+                    is LanSyncLinker.Result.Linked -> {
+                        context.toast(context.stringResource(MR.strings.pref_lan_sync_linked, result.link.peerName))
+                        setUp = result.link to sync.hasLibrary()
+                    }
+                    is LanSyncLinker.Result.OtherProfile -> {
+                        canJoin = linker.canJoinOtherProfile()
+                        otherProfile = result.peer
+                    }
+                    LanSyncLinker.Result.WrongCode -> error = wrongCode
+                    LanSyncLinker.Result.LockedOut -> error = lockedOut
+                    is LanSyncLinker.Result.Failed -> error = result.reason
+                }
+                busy = false
+            }
+        }
     }
 
-    // An invite the app was opened with fills the fields; linking still waits for the user to tap Link
-    LaunchedEffect(initialInvite) { initialInvite?.let(::applyInvite) }
+    // An invite the app was opened with fills the fields; autoScan launches the QR camera immediately.
+    LaunchedEffect(initialInvite, autoScan) {
+        if (initialInvite != null) {
+            applyInvite(initialInvite)
+        } else if (autoScan) {
+            val options = GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build()
+            GmsBarcodeScanning.getClient(context, options).startScan()
+                .addOnSuccessListener { barcode ->
+                    barcode.rawValue?.let { applyInvite(it, autoLink = true) }
+                }
+                .addOnFailureListener { error = it.message }
+        }
+    }
 
     fun attempt(afterJoin: Boolean = false) {
         val invite = LanSyncLink.parseInvite(address)
@@ -148,12 +190,15 @@ internal fun LinkComputerDialog(onDismissRequest: () -> Unit, initialInvite: Str
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(MR.strings.pref_lan_sync_link_computer_text))
                     OutlinedButton(
+                        enabled = !busy,
                         onClick = {
                             val options = GmsBarcodeScannerOptions.Builder()
                                 .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
                                 .build()
                             GmsBarcodeScanning.getClient(context, options).startScan()
-                                .addOnSuccessListener { barcode -> barcode.rawValue?.let(::applyInvite) }
+                                .addOnSuccessListener { barcode ->
+                                    barcode.rawValue?.let { applyInvite(it, autoLink = true) }
+                                }
                                 .addOnFailureListener { error = it.message }
                         },
                     ) { Text(stringResource(MR.strings.pref_lan_sync_link_scan)) }
