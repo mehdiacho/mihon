@@ -1,28 +1,36 @@
 package eu.kanade.presentation.more.settings.screen
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,11 +46,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -55,30 +68,152 @@ import mihon.data.lansync.QrCodeMatrix
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
+import kotlin.math.roundToInt
+
+private val SmartSwitchCardShape = RoundedCornerShape(24.dp)
+private val SmartSwitchHeroShape = RoundedCornerShape(28.dp)
+private val SmartSwitchEmerald = Color(0xFF34D399)
+
+@Composable
+private fun SmartSwitchFullScreenDialog(
+    dismissable: Boolean,
+    onDismissRequest: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = { if (dismissable) onDismissRequest() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = dismissable,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartSwitchGroupedCard(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = SmartSwitchCardShape,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            content()
+        }
+    }
+}
 
 @Composable
 private fun QrCodeCard(matrix: QrCodeMatrix.Matrix) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color.White)
-            .padding(8.dp),
+    Surface(
+        shape = SmartSwitchHeroShape,
+        color = Color.White,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
     ) {
-        Canvas(modifier = Modifier.size(220.dp)) {
-            val quiet = 4
-            val total = matrix.size + quiet * 2
-            val cell = size.width / total.toFloat()
-            for (y in 0 until matrix.size) {
-                for (x in 0 until matrix.size) {
-                    if (matrix[x, y]) {
-                        drawRect(
-                            color = Color.Black,
-                            topLeft = Offset((x + quiet) * cell, (y + quiet) * cell),
-                            size = Size(cell + 0.5f, cell + 0.5f),
-                        )
+        Box(modifier = Modifier.padding(14.dp)) {
+            Canvas(modifier = Modifier.size(224.dp)) {
+                val quiet = 4
+                val total = matrix.size + quiet * 2
+                val cell = size.width / total.toFloat()
+                for (y in 0 until matrix.size) {
+                    for (x in 0 until matrix.size) {
+                        if (matrix[x, y]) {
+                            drawRect(
+                                color = Color.Black,
+                                topLeft = Offset((x + quiet) * cell, (y + quiet) * cell),
+                                size = Size(cell + 0.5f, cell + 0.5f),
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SmartSwitchProgressRing(
+    fraction: Float,
+    stepLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    val animatedProgress by animateFloatAsState(
+        targetValue = fraction.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 350),
+        label = "smartSwitchRing",
+    )
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val progressColor = MaterialTheme.colorScheme.primary
+    val percent = (animatedProgress * 100f).roundToInt()
+
+    Box(
+        modifier = modifier.size(216.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 14.dp.toPx()
+            val inset = strokePx / 2f
+            val arcSize = Size(size.width - strokePx, size.height - strokePx)
+            drawArc(
+                color = trackColor,
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = progressColor,
+                startAngle = -90f,
+                sweepAngle = (animatedProgress * 360f).coerceAtLeast(6f),
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = arcSize,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+        }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 24.dp),
+        ) {
+            Text(
+                text = "$percent%",
+                style = MaterialTheme.typography.displaySmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = stepLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+            )
         }
     }
 }
@@ -122,41 +257,57 @@ fun ShowTransferQrDialog(onDismissRequest: () -> Unit) {
         inviteUri?.let { runCatching { QrCodeMatrix.encode(it) }.getOrNull() }
     }
 
-    AlertDialog(
+    SmartSwitchFullScreenDialog(
+        dismissable = true,
         onDismissRequest = onDismissRequest,
-        title = { Text("Transfer to a new phone") },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(modifier = Modifier.height(24.dp))
+            Text(
+                text = "Transfer to a new phone",
+                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Or even easier: tap \"Migrate from an existing device\" on your new phone and scan its QR code with this phone's Camera app.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            if (matrix != null) {
+                QrCodeCard(matrix)
+                Spacer(modifier = Modifier.height(20.dp))
                 Text(
-                    "Or even easier: tap \"Migrate from an existing device\" on your new phone and scan its QR code with this phone's Camera app.",
+                    text = "Keep this screen open until the transfer finishes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
-                if (matrix != null) {
-                    QrCodeCard(matrix)
-                    Text(
-                        "Keep this screen open until the transfer finishes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    Text(
-                        "Connect both phones to the same Wi-Fi network…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            } else {
+                Text(
+                    text = "Connect both phones to the same Wi-Fi network…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismissRequest) { Text(stringResource(MR.strings.action_ok)) }
-        },
-    )
+            Spacer(modifier = Modifier.weight(1f))
+            Button(
+                onClick = onDismissRequest,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Text(stringResource(MR.strings.action_ok), style = MaterialTheme.typography.titleSmall)
+            }
+        }
+    }
 }
 
 /**
@@ -215,37 +366,94 @@ fun SendMigrationOfferDialog(
         }
     }
 
-    AlertDialog(
+    SmartSwitchFullScreenDialog(
+        dismissable = true,
         onDismissRequest = onDismissRequest,
-        title = { Text(if (connected) "Ready to transfer" else "Connecting…") },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (error != null) {
-                    Text(error!!, color = MaterialTheme.colorScheme.error)
-                } else {
-                    if (!connected) {
-                        CircularProgressIndicator(modifier = Modifier.size(32.dp))
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(modifier = Modifier.height(36.dp))
+            Text(
+                text = when {
+                    error != null -> "Couldn't connect"
+                    connected -> "Ready to send"
+                    else -> "Connecting…"
+                },
+                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            if (error != null) {
+                SmartSwitchGroupedCard {
+                    Text(
+                        text = error!!,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                    )
+                }
+            } else {
+                if (connected) {
+                    Box(
+                        modifier = Modifier
+                            .size(84.dp)
+                            .clip(CircleShape)
+                            .background(SmartSwitchEmerald.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "✓",
+                            style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold),
+                            color = SmartSwitchEmerald,
+                        )
                     }
-                    Text(status, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                } else {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(64.dp),
+                        strokeWidth = 5.dp,
+                    )
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+                SmartSwitchGroupedCard {
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                    )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismissRequest) { Text(if (connected) "Done" else stringResource(MR.strings.action_cancel)) }
-        },
-    )
+            Spacer(modifier = Modifier.weight(1f))
+            Button(
+                onClick = onDismissRequest,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Text(
+                    text = if (connected) "Done" else stringResource(MR.strings.action_cancel),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+            }
+        }
+    }
 }
 
 /**
- * Samsung Smart Switch–style Migration Wizard shown on the NEW phone (Onboarding & Settings):
- * 1. Displays a clean QR code (`tachimana://migrate?h=...&c=...`) — no IPs or pairing codes shown!
- * 2. When the user scans it with their old phone's Camera app, instantly transitions to
- *    "[Old Phone] wants to connect" with clean transfer options & "Connect & Transfer".
- * 3. Runs the migration in an app-scoped coroutine with live progress.
+ * Full-screen Samsung Smart Switch–style Migration Wizard shown on the NEW phone (Onboarding & Settings):
+ * 1. Displays a clean full-screen QR code (`tachimana://migrate?h=...&c=...`) — no IPs or pairing codes shown.
+ * 2. When scanned with the old phone's Camera app, transitions to "[Old Phone] wants to connect"
+ *    with grouped One UI 9 squircle cards and a full-width "Connect & Transfer" pill CTA.
+ * 3. Runs the migration in an app-scoped coroutine with a full-screen animated circular progress ring.
+ * 4. Finishes on a calm full-screen "All set!" summary.
  */
 @Composable
 fun MigrateDeviceDialog(
@@ -298,148 +506,317 @@ fun MigrateDeviceDialog(
     }
 
     when (val current = migState) {
-        is DeviceMigrator.State.Running -> AlertDialog(
+        is DeviceMigrator.State.Running -> SmartSwitchFullScreenDialog(
+            dismissable = false,
             onDismissRequest = {},
-            title = { Text(current.step) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LinearProgressIndicator(
-                        progress = { current.fraction.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(current.detail, style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Keep both phones awake on Wi-Fi until migration finishes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(modifier = Modifier.height(32.dp))
+                Text(
+                    text = "Transferring data",
+                    style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold),
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Keep both phones awake on the same Wi-Fi network.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                SmartSwitchProgressRing(
+                    fraction = current.fraction,
+                    stepLabel = current.step,
+                )
+                Spacer(modifier = Modifier.height(28.dp))
+                SmartSwitchGroupedCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = current.detail,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = "Extensions install first so your library restores cleanly.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
-            },
-            confirmButton = {},
-        )
+                Spacer(modifier = Modifier.weight(1f))
+            }
+        }
 
         is DeviceMigrator.State.Completed -> {
             val s = current.summary
-            AlertDialog(
-                onDismissRequest = {
-                    migrator.clearIncomingOffer()
-                    migrator.reset()
-                    onCompleted()
-                },
-                title = { Text("Migration complete") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Transferred from ${s.peerName}:")
-                        Text("• Library, reading progress, categories, repos & settings restored")
-                        if (s.extensionsInstalled > 0 || s.extensionsSkipped > 0 || s.extensionsFailed > 0) {
-                            Text(
-                                "• Extensions: ${s.extensionsInstalled} installed" +
-                                    (if (s.extensionsSkipped > 0) ", ${s.extensionsSkipped} already up to date" else "") +
-                                    (if (s.extensionsFailed > 0) ", ${s.extensionsFailed} skipped" else ""),
-                            )
-                        }
-                        if (s.downloadsCopied > 0 || s.downloadsSkipped > 0) {
-                            Text("• Downloads: ${s.downloadsCopied} chapters copied (${s.downloadsSkipped} skipped)")
-                        }
+            val finish = {
+                migrator.clearIncomingOffer()
+                migrator.reset()
+                onCompleted()
+            }
+            SmartSwitchFullScreenDialog(
+                dismissable = true,
+                onDismissRequest = finish,
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Spacer(modifier = Modifier.height(36.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(88.dp)
+                            .clip(CircleShape)
+                            .background(SmartSwitchEmerald.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Text(
-                            when (s.syncMode) {
-                                DeviceMigrator.SyncModeChoice.BOTH_WAYS -> "• Devices stay in sync both ways"
-                                DeviceMigrator.SyncModeChoice.OLD_LEADS -> "• ${s.peerName} leads, this phone follows"
-                                DeviceMigrator.SyncModeChoice.NEW_LEADS -> "• This phone leads, ${s.peerName} follows"
-                                DeviceMigrator.SyncModeChoice.ONE_TIME_UNLINK -> "• One-time transfer (devices unlinked)"
-                            },
+                            text = "✓",
+                            style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
+                            color = SmartSwitchEmerald,
                         )
                     }
-                },
-                confirmButton = {
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Text(
+                        text = "All set!",
+                        style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold),
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Transferred from ${s.peerName}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(24.dp))
+                    SmartSwitchGroupedCard {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SummaryBullet("Library, reading progress, categories, repos & settings restored")
+                            if (s.extensionsInstalled > 0 || s.extensionsSkipped > 0 || s.extensionsFailed > 0) {
+                                SummaryBullet(
+                                    "Extensions: ${s.extensionsInstalled} installed" +
+                                        (if (s.extensionsSkipped > 0) ", ${s.extensionsSkipped} up to date" else "") +
+                                        (if (s.extensionsFailed > 0) ", ${s.extensionsFailed} skipped" else ""),
+                                )
+                            }
+                            if (s.downloadsCopied > 0 || s.downloadsSkipped > 0) {
+                                SummaryBullet(
+                                    "Downloads: ${s.downloadsCopied} chapters copied (${s.downloadsSkipped} skipped)",
+                                )
+                            }
+                            SummaryBullet(
+                                when (s.syncMode) {
+                                    DeviceMigrator.SyncModeChoice.BOTH_WAYS -> "Devices stay in sync both ways"
+                                    DeviceMigrator.SyncModeChoice.OLD_LEADS -> "${s.peerName} leads, this phone follows"
+                                    DeviceMigrator.SyncModeChoice.NEW_LEADS -> "This phone leads, ${s.peerName} follows"
+                                    DeviceMigrator.SyncModeChoice.ONE_TIME_UNLINK -> "One-time transfer (devices unlinked)"
+                                },
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
                     Button(
-                        onClick = {
-                            migrator.clearIncomingOffer()
-                            migrator.reset()
-                            onCompleted()
-                        },
-                    ) { Text("Done") }
-                },
-            )
+                        onClick = finish,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                    ) {
+                        Text("Open Library", style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+            }
         }
 
-        is DeviceMigrator.State.Failed -> AlertDialog(
+        is DeviceMigrator.State.Failed -> SmartSwitchFullScreenDialog(
+            dismissable = true,
             onDismissRequest = {
                 migrator.reset()
                 onDismissRequest()
             },
-            title = { Text("Migration failed") },
-            text = { Text(current.reason) },
-            confirmButton = {
-                TextButton(onClick = { migrator.reset() }) { Text("Try again") }
-            },
-            dismissButton = {
-                TextButton(
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(modifier = Modifier.height(36.dp))
+                Text(
+                    text = "Transfer interrupted",
+                    style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold),
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                SmartSwitchGroupedCard {
+                    Text(
+                        text = current.reason,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                Button(
+                    onClick = { migrator.reset() },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                ) {
+                    Text("Try again", style = MaterialTheme.typography.titleSmall)
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
                     onClick = {
                         migrator.clearIncomingOffer()
                         migrator.reset()
                         onDismissRequest()
                     },
-                ) { Text(stringResource(MR.strings.action_cancel)) }
-            },
-        )
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                ) {
+                    Text(stringResource(MR.strings.action_cancel))
+                }
+            }
+        }
 
         DeviceMigrator.State.Idle -> {
             val offer = incomingOffer
             if (offer != null && !manualMode) {
-                // Step 2 (Smart Switch): Old phone scanned our QR! Clean Connect & Transfer wizard.
-                AlertDialog(
+                // Step 2 (Smart Switch): Old phone scanned our QR! Full-screen Select Data wizard.
+                SmartSwitchFullScreenDialog(
+                    dismissable = true,
                     onDismissRequest = {
                         migrator.clearIncomingOffer()
                         onDismissRequest()
                     },
-                    title = { Text("${offer.deviceName} wants to connect") },
-                    text = {
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
                         Column(
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
+                            Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                "Your library, reading progress, categories, extension stores & settings will transfer automatically.",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "${offer.deviceName} wants to connect",
+                                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                            Text(
+                                text = "Your library, reading progress, categories, extension stores & settings transfer automatically.",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Text("Also transfer", style = MaterialTheme.typography.titleSmall)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = includeExtensions, onCheckedChange = { includeExtensions = it })
-                                Text("Installed extension APKs (auto-installed)", style = MaterialTheme.typography.bodyMedium)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = includeDownloads, onCheckedChange = { includeDownloads = it })
-                                Text("Downloaded chapters (skip if using NAS)", style = MaterialTheme.typography.bodyMedium)
+
+                            Text(
+                                text = "Select data to transfer",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            SmartSwitchGroupedCard {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(checked = includeExtensions, onCheckedChange = { includeExtensions = it })
+                                    Column(modifier = Modifier.padding(start = 8.dp)) {
+                                        Text("Installed extension APKs", style = MaterialTheme.typography.bodyLarge)
+                                        Text(
+                                            "Auto-installed before library restore",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(checked = includeDownloads, onCheckedChange = { includeDownloads = it })
+                                    Column(modifier = Modifier.padding(start = 8.dp)) {
+                                        Text("Downloaded chapters", style = MaterialTheme.typography.bodyLarge)
+                                        Text(
+                                            "Skip if your library streams from NAS",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                             }
 
-                            Text("After transfer", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "After transfer",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
                             val modeOptions = listOf(
                                 DeviceMigrator.SyncModeChoice.BOTH_WAYS to "Keep both devices in sync",
                                 DeviceMigrator.SyncModeChoice.ONE_TIME_UNLINK to "One-time transfer (unlink after)",
                                 DeviceMigrator.SyncModeChoice.NEW_LEADS to "This new phone leads",
                                 DeviceMigrator.SyncModeChoice.OLD_LEADS to "${offer.deviceName} leads",
                             )
-                            modeOptions.forEach { (choice, label) ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .selectable(
-                                            selected = syncMode == choice,
-                                            onClick = { syncMode = choice },
-                                            role = Role.RadioButton,
+                            SmartSwitchGroupedCard {
+                                modeOptions.forEachIndexed { idx, (choice, label) ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                                         )
-                                        .padding(vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    RadioButton(selected = syncMode == choice, onClick = null)
-                                    Text(label, modifier = Modifier.padding(start = 6.dp), style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .selectable(
+                                                selected = syncMode == choice,
+                                                onClick = { syncMode = choice },
+                                                role = Role.RadioButton,
+                                            )
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        RadioButton(selected = syncMode == choice, onClick = null)
+                                        Text(
+                                            text = label,
+                                            modifier = Modifier.padding(start = 10.dp),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                    }
                                 }
                             }
+                            Spacer(modifier = Modifier.height(8.dp))
                         }
-                    },
-                    confirmButton = {
+
+                        Spacer(modifier = Modifier.height(12.dp))
                         Button(
                             onClick = {
                                 migrator.startMigration(
@@ -453,93 +830,162 @@ fun MigrateDeviceDialog(
                                     ),
                                 )
                             },
-                        ) { Text("Connect & Transfer") }
-                    },
-                    dismissButton = {
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp),
+                        ) {
+                            Text("Connect & Transfer", style = MaterialTheme.typography.titleSmall)
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
                             onClick = {
                                 migrator.clearIncomingOffer()
                                 onDismissRequest()
                             },
-                        ) { Text(stringResource(MR.strings.action_cancel)) }
-                    },
-                )
-            } else if (!manualMode) {
-                // Step 1 (Smart Switch): New phone displays the QR code! No IPs or pairing codes exposed.
-                AlertDialog(
-                    onDismissRequest = onDismissRequest,
-                    title = { Text("Bring your library over") },
-                    text = {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
                         ) {
-                            Text(
-                                "Open the Camera app on your old phone and scan this QR code.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                            )
-                            if (qrMatrix != null) {
-                                QrCodeCard(qrMatrix)
+                            Text(stringResource(MR.strings.action_cancel))
+                        }
+                    }
+                }
+            } else if (!manualMode) {
+                // Step 1 (Smart Switch): Full-screen QR code on the new phone!
+                SmartSwitchFullScreenDialog(
+                    dismissable = true,
+                    onDismissRequest = onDismissRequest,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Spacer(modifier = Modifier.height(24.dp))
+                        Text(
+                            text = "Bring your library over",
+                            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold),
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Open the Camera app on your old phone and scan this QR code.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        if (qrMatrix != null) {
+                            QrCodeCard(qrMatrix)
+                            Spacer(modifier = Modifier.height(22.dp))
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                ),
+                            ) {
                                 Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
                                     Text(
-                                        "Waiting for your old phone…",
+                                        text = "Waiting for your old phone…",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                            } else {
+                            }
+                        } else {
+                            SmartSwitchGroupedCard {
                                 Text(
-                                    "Connect this phone to the same Wi-Fi network as your old phone…",
+                                    text = "Connect this phone to the same Wi-Fi network as your old phone…",
                                     style = MaterialTheme.typography.bodyMedium,
                                     textAlign = TextAlign.Center,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
                                 )
                             }
-                            TextButton(onClick = { manualMode = true }) {
-                                Text("Manual setup")
-                            }
                         }
-                    },
-                    confirmButton = {},
-                    dismissButton = {
-                        TextButton(onClick = onDismissRequest) { Text(stringResource(MR.strings.action_cancel)) }
-                    },
-                )
+                        Spacer(modifier = Modifier.weight(1f))
+                        TextButton(onClick = { manualMode = true }) {
+                            Text("Manual setup")
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        OutlinedButton(
+                            onClick = onDismissRequest,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                        ) {
+                            Text(stringResource(MR.strings.action_cancel))
+                        }
+                    }
+                }
             } else {
-                // Quiet manual fallback
-                AlertDialog(
+                // Quiet manual fallback (still styled in One UI 9 full-screen)
+                SmartSwitchFullScreenDialog(
+                    dismissable = true,
                     onDismissRequest = onDismissRequest,
-                    title = { Text("Manual migration") },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = manualAddress,
-                                onValueChange = { manualAddress = it },
-                                label = { Text("Old phone address") },
-                                placeholder = { Text("192.168.0.x:${LanSyncProtocol.DEFAULT_PORT}") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = manualCode,
-                                onValueChange = { manualCode = it.filter(Char::isDigit).take(6) },
-                                label = { Text("6-digit code") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            TextButton(onClick = { manualMode = false }) {
-                                Text("Back to QR code")
+                ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Spacer(modifier = Modifier.height(20.dp))
+                        Text(
+                            text = "Manual setup",
+                            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Enter the address and 6-digit code shown on your old phone.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(24.dp))
+                        SmartSwitchGroupedCard {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = manualAddress,
+                                    onValueChange = { manualAddress = it },
+                                    label = { Text("Old phone address") },
+                                    placeholder = { Text("192.168.0.x:${LanSyncProtocol.DEFAULT_PORT}") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = manualCode,
+                                    onValueChange = { manualCode = it.filter(Char::isDigit).take(6) },
+                                    label = { Text("6-digit code") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                         }
-                    },
-                    confirmButton = {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        TextButton(
+                            onClick = { manualMode = false },
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                        ) {
+                            Text("Back to QR code")
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
                         val target = LanSyncLink.parseInvite(manualAddress)
                         Button(
                             enabled = target != null && manualCode.length == 6,
@@ -556,13 +1002,45 @@ fun MigrateDeviceDialog(
                                     ),
                                 )
                             },
-                        ) { Text("Start migration") }
-                    },
-                    dismissButton = {
-                        OutlinedButton(onClick = onDismissRequest) { Text(stringResource(MR.strings.action_cancel)) }
-                    },
-                )
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp),
+                        ) {
+                            Text("Start transfer", style = MaterialTheme.typography.titleSmall)
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onDismissRequest,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                        ) {
+                            Text(stringResource(MR.strings.action_cancel))
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun SummaryBullet(text: String) {
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "•",
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+            color = SmartSwitchEmerald,
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
     }
 }
