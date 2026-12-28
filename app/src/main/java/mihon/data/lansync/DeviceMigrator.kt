@@ -170,38 +170,16 @@ class DeviceMigrator(
                 val baseUrl = baseUrl(host, port)
                 val runId = UUID.randomUUID().toString().take(8)
 
-                // 1. Pull & restore full backup (library, progress, categories, repos, app + NAS settings)
-                _state.value = State.Running("Restoring library & settings", "Pulling full backup from ${link.peerName}…", 0.15f)
-                val backupFile = downloadToTemp("$baseUrl/backup?full=1", link.key, "migrate-$runId.tachibk", MAX_BACKUP_BYTES)
-                try {
-                    val wm = WorkManager.getInstance(context)
-                    val priorFinishedIds = wm.getWorkInfosForUniqueWork("BackupRestore").get()
-                        .filter { it.state.isFinished }
-                        .map { it.id }
-                        .toSet()
-                    val alreadyRunning = wm.getWorkInfosForUniqueWork("BackupRestore").get()
-                        .any { !it.state.isFinished }
-                    if (alreadyRunning) {
-                        throw IOException("Another backup restore is already running. Wait for it to finish first.")
-                    }
-                    BackupRestoreWorker.start(wm, Uri.fromFile(backupFile), RestoreOptions())
-                    _state.value = State.Running("Restoring library & settings", "Applying backup on this device…", 0.30f)
-                    if (!awaitRestore(wm, priorFinishedIds)) {
-                        throw IOException("Backup restore did not complete cleanly")
-                    }
-                } finally {
-                    backupFile.delete()
-                }
-
-                // 2. Pull & silently install verified extension APKs as private extensions
+                // 1. Pull & silently install verified extension APKs FIRST so they are already present
+                //    when the library restores (eliminates "62 extensions aren't installed" warnings).
                 var extInstalled = 0
                 var extSkipped = 0
                 var extFailed = 0
                 if (options.includeExtensions) {
-                    _state.value = State.Running("Transferring extensions", "Fetching installed extension list…", 0.45f)
+                    _state.value = State.Running("Installing extensions", "Fetching installed extension list…", 0.12f)
                     val extList = fetchExtensions(baseUrl, link.key)
                     extList.forEachIndexed { idx, ext ->
-                        val frac = 0.45f + (0.30f * (idx + 1).toFloat() / extList.size.coerceAtLeast(1))
+                        val frac = 0.12f + (0.38f * (idx + 1).toFloat() / extList.size.coerceAtLeast(1))
                         _state.value = State.Running(
                             "Installing extensions (${idx + 1}/${extList.size})",
                             ext.name,
@@ -247,6 +225,29 @@ class DeviceMigrator(
                     }
                 }
 
+                // 2. Pull & restore full backup (library, progress, categories, repos, app + NAS settings)
+                _state.value = State.Running("Restoring library & settings", "Pulling full backup from ${link.peerName}…", 0.55f)
+                val backupFile = downloadToTemp("$baseUrl/backup?full=1", link.key, "migrate-$runId.tachibk", MAX_BACKUP_BYTES)
+                try {
+                    val wm = WorkManager.getInstance(context)
+                    val priorFinishedIds = wm.getWorkInfosForUniqueWork("BackupRestore").get()
+                        .filter { it.state.isFinished }
+                        .map { it.id }
+                        .toSet()
+                    val alreadyRunning = wm.getWorkInfosForUniqueWork("BackupRestore").get()
+                        .any { !it.state.isFinished }
+                    if (alreadyRunning) {
+                        throw IOException("Another backup restore is already running. Wait for it to finish first.")
+                    }
+                    BackupRestoreWorker.start(wm, Uri.fromFile(backupFile), RestoreOptions())
+                    _state.value = State.Running("Restoring library & settings", "Applying backup on this device…", 0.68f)
+                    if (!awaitRestore(wm, priorFinishedIds)) {
+                        throw IOException("Backup restore did not complete cleanly")
+                    }
+                } finally {
+                    backupFile.delete()
+                }
+
                 // 3. Optionally stream downloaded chapters directly over Wi-Fi (best-effort per chapter)
                 var dlCopied = 0
                 var dlSkipped = 0
@@ -279,13 +280,17 @@ class DeviceMigrator(
                     }
                 }
 
-                // 4. Configure ongoing sync mode (or unlink for one-time migration)
+                // 4. Configure ongoing sync mode best-effort (don't fail migration if old phone slept)
                 _state.value = State.Running("Finishing setup", "Applying sync mode…", 0.97f)
-                when (options.syncMode) {
-                    SyncModeChoice.ONE_TIME_UNLINK -> links.remove(link.peerDeviceId)
-                    SyncModeChoice.BOTH_WAYS -> sync.changeMode(link, LanSyncRoles.BOTH)
-                    SyncModeChoice.OLD_LEADS -> sync.changeMode(link, LanSyncRoles.I_FOLLOW)
-                    SyncModeChoice.NEW_LEADS -> sync.changeMode(link, LanSyncRoles.I_LEAD)
+                runCatching {
+                    when (options.syncMode) {
+                        SyncModeChoice.ONE_TIME_UNLINK -> links.remove(link.peerDeviceId)
+                        SyncModeChoice.BOTH_WAYS -> sync.changeMode(link, LanSyncRoles.BOTH)
+                        SyncModeChoice.OLD_LEADS -> sync.changeMode(link, LanSyncRoles.I_FOLLOW)
+                        SyncModeChoice.NEW_LEADS -> sync.changeMode(link, LanSyncRoles.I_LEAD)
+                    }
+                }.onFailure { err ->
+                    logcat(LogPriority.WARN, err) { "Migration: sync mode handshake skipped (peer may have slept)" }
                 }
 
                 val summary = Summary(
