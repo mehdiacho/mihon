@@ -44,6 +44,7 @@ import kotlinx.serialization.protobuf.ProtoBuf
 import mihon.core.metro.IsDebugBuild
 import mihon.data.backup.RestoreFollowUp
 import mihon.data.cache.ChapterCache
+import mihon.data.lansync.DeviceMigrator
 import mihon.data.lansync.LanSyncLinker
 import mihon.data.lansync.LanSyncLinks
 import mihon.data.lansync.LanSyncPreferences
@@ -122,6 +123,7 @@ interface AppGraph : ViewModelGraph {
     val remoteIndexSweep: RemoteIndexSweep
     val remoteMaintenance: RemoteMaintenance
     val restoreFollowUp: RestoreFollowUp
+    val deviceMigrator: DeviceMigrator
     val lanSyncPreferences: LanSyncPreferences
     val lanSyncServer: LanSyncServer
     val lanSyncLinks: LanSyncLinks
