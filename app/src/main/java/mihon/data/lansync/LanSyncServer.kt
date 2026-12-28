@@ -51,6 +51,7 @@ class LanSyncServer(
     private val queue: LanSyncQueue,
     private val receiver: LanSyncReceiver,
     private val sync: LanSyncSync,
+    private val migrator: Lazy<DeviceMigrator>,
 ) {
 
     sealed interface State {
@@ -164,6 +165,7 @@ class LanSyncServer(
             when {
                 request == null -> respondJson(out, 400, LanSyncProtocol.Error("bad request"))
                 request.path == "/link" -> link(request, client, out)
+                request.path == "/migrate/offer" -> migrateOffer(request, client, out)
                 request.path == "/hello" && request.method == "GET" ->
                     respondJson(out, 200, sync.hello(deviceName))
                 request.path in SYNC_ROUTES -> synced(request, client, out)
@@ -283,6 +285,45 @@ class LanSyncServer(
         )
         logcat(LogPriority.INFO) { "LAN sync linked ${body.deviceName} (${body.platform})" }
         respondJson(out, 200, me.copy(key = key))
+    }
+
+    /**
+     * Smart Switch reverse-QR handshake: the OLD phone scans the NEW phone's QR code with its
+     * Camera app and posts its connection details here, authenticated by the new phone's one-time
+     * pairing code embedded in the QR.
+     */
+    private fun migrateOffer(request: LanSyncProtocol.Request, client: Socket, out: OutputStream) {
+        if (request.method != "POST") {
+            respondJson(out, 405, LanSyncProtocol.Error("POST only"))
+            return
+        }
+        if (lockout.isLocked()) {
+            respondJson(out, 429, LanSyncProtocol.Error("too many wrong codes, try later"))
+            return
+        }
+        if (!LanSyncProtocol.codeMatches(
+                preferences.currentPairCode(),
+                request.header(LanSyncProtocol.PAIR_CODE_HEADER),
+            )
+        ) {
+            lockout.recordFailure()
+            respondJson(out, 401, LanSyncProtocol.Error("wrong pairing code"))
+            return
+        }
+        val raw = LanSyncLink.readBody(client.getInputStream(), request.header("content-length"))
+            ?.decodeToString()
+        val offer = raw?.let {
+            runCatching { json.decodeFromString<DeviceMigrator.MigrateOffer>(it) }.getOrNull()
+        }
+        if (offer == null || offer.host.isBlank() || offer.port !in 1..65535 || offer.code.length != 6) {
+            respondJson(out, 400, LanSyncProtocol.Error("bad migrate offer"))
+            return
+        }
+        // Prefer the actual socket peer IP if reachable, falling back to reported host.
+        val peerIp = client.inetAddress?.hostAddress?.takeIf { it.isNotBlank() } ?: offer.host
+        migrator.value.incomingOffer.value = offer.copy(host = peerIp)
+        logcat(LogPriority.INFO) { "LAN sync received Smart Switch migration offer from ${offer.deviceName} ($peerIp:${offer.port})" }
+        respondJson(out, 200, UploadResult("accepted"))
     }
 
     /**

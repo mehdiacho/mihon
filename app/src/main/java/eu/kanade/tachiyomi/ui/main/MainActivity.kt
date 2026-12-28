@@ -77,6 +77,7 @@ import eu.kanade.presentation.components.IncognitoModeBannerBackgroundColor
 import eu.kanade.presentation.components.IndexingBannerBackgroundColor
 import eu.kanade.presentation.more.AppMigratingScreen
 import eu.kanade.presentation.more.settings.screen.LinkComputerDialog
+import eu.kanade.presentation.more.settings.screen.SendMigrationOfferDialog
 import eu.kanade.presentation.more.settings.screen.TakeRequestDialog
 import eu.kanade.presentation.more.settings.screen.browse.ExtensionStoresScreen
 import eu.kanade.presentation.more.settings.screen.data.RestoreBackupScreen
@@ -301,6 +302,16 @@ class MainActivity : BaseActivity() {
                     LinkComputerDialog(
                         initialInvite = invite,
                         onDismissRequest = { lanSyncLinker.pendingInvite.value = null },
+                    )
+                }
+
+                // Fork: Smart Switch reverse-QR migration scanned with the old phone's Camera app
+                val deviceMigrator = remember { appGraph.deviceMigrator }
+                val pendingMigrate by deviceMigrator.pendingOutgoingInvite.collectAsState()
+                pendingMigrate?.let { migrateUri ->
+                    SendMigrationOfferDialog(
+                        inviteUri = migrateUri,
+                        onDismissRequest = { deviceMigrator.pendingOutgoingInvite.value = null },
                     )
                 }
 
@@ -688,7 +699,14 @@ class MainActivity : BaseActivity() {
                 // to push the LAN sync settings; a second scan then put two of that screen in the transition at once,
                 // which Compose rejects as a duplicate key and crashes.
                 if (intent.scheme.equals(LanSyncLink.INVITE_SCHEME, ignoreCase = true)) {
-                    intent.dataString?.let { appGraph.lanSyncLinker.pendingInvite.value = it }
+                    val uri = intent.dataString
+                    if (uri != null) {
+                        if (intent.data?.host.equals("migrate", ignoreCase = true)) {
+                            appGraph.deviceMigrator.pendingOutgoingInvite.value = uri
+                        } else {
+                            appGraph.lanSyncLinker.pendingInvite.value = uri
+                        }
+                    }
                 }
                 // Handling opening of backup files
                 else if (intent.data.toString().endsWith(".tachibk")) {
