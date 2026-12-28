@@ -92,6 +92,7 @@
 
                 <data android:scheme="tachimana" />
                 <data android:host="link" />
+                <data android:host="migrate" />
             </intent-filter>
 
             <!-- Open backup files -->

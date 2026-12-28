@@ -98,6 +98,8 @@ class LanSyncCatalog(
         val tmp = File(dir, "backup-full-${System.currentTimeMillis()}.part")
         val target = File(dir, "backup-full.tachibk")
         try {
+            tmp.delete()
+            tmp.createNewFile()
             backupCreatorFactory.create(isAutoBackup = false).backup(
                 Uri.fromFile(tmp),
                 BackupOptions(privateSettings = true, remoteStorage = true),

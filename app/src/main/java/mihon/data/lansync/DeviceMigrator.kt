@@ -23,10 +23,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.storage.service.StorageManager
 import java.io.ByteArrayOutputStream
@@ -86,8 +90,22 @@ class DeviceMigrator(
         data class Failed(val reason: String) : State
     }
 
+    @Serializable
+    data class MigrateOffer(
+        val deviceName: String,
+        val host: String,
+        val port: Int,
+        val code: String,
+    )
+
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state.asStateFlow()
+
+    /** Incoming Smart Switch transfer offer received on the NEW phone via `POST /migrate/offer`. */
+    val incomingOffer = MutableStateFlow<MigrateOffer?>(null)
+
+    /** Outgoing `tachimana://migrate?...` deep link scanned by the OLD phone's Camera app. */
+    val pendingOutgoingInvite = MutableStateFlow<String?>(null)
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val runMutex = Mutex()
@@ -101,6 +119,33 @@ class DeviceMigrator(
     fun reset() {
         if (!runMutex.isLocked) {
             _state.value = State.Idle
+        }
+    }
+
+    fun clearIncomingOffer() {
+        incomingOffer.value = null
+    }
+
+    /** Called on the OLD phone after scanning the new phone's QR code with the Camera app. */
+    suspend fun sendOfferToNewPhone(
+        newPhoneHost: String,
+        newPhonePort: Int,
+        newPhoneCode: String,
+        offer: MigrateOffer,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = "${baseUrl(newPhoneHost, newPhonePort)}/migrate/offer"
+            val body = json.encodeToString(offer).toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder()
+                .url(url)
+                .post(body)
+                .header(LanSyncProtocol.PAIR_CODE_HEADER, newPhoneCode)
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    throw IOException("New phone rejected connection (HTTP ${res.code})")
+                }
+            }
         }
     }
 
