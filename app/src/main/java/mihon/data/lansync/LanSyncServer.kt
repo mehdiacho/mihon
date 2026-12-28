@@ -132,6 +132,7 @@ class LanSyncServer(
         socket = null
         workers?.shutdownNow()
         workers = null
+        catalog.clearSensitiveCache()
         _state.value = State.Off
     }
 
@@ -185,7 +186,7 @@ class LanSyncServer(
                         client.inetAddress?.hostAddress?.let { host ->
                             links.touch(link, withPort(host, link.lastAddress))
                         }
-                        serve(request, out)
+                        serve(request, out, isLinked = true)
                     }
                 }
                 lockout.isLocked() -> respondJson(out, 429, LanSyncProtocol.Error("too many wrong codes, try later"))
@@ -196,7 +197,7 @@ class LanSyncServer(
                     lockout.recordFailure()
                     respondJson(out, 401, LanSyncProtocol.Error("wrong pairing code"))
                 }
-                else -> serve(request, out)
+                else -> serve(request, out, isLinked = false)
             }
             out.flush()
             finishGracefully(client)
@@ -442,13 +443,25 @@ class LanSyncServer(
         return if (port != null) "$host:$port" else host
     }
 
-    private fun serve(request: LanSyncProtocol.Request, out: OutputStream) {
+    private fun serve(request: LanSyncProtocol.Request, out: OutputStream, isLinked: Boolean) {
         when (request.path) {
             "/manifest" -> respondJson(out, 200, runBlocking { catalog.manifest(deviceName) })
             "/backup" -> {
-                val file = runBlocking { catalog.backup() }
+                val wantFull = request.query["full"] == "1" && isLinked
+                val file = runBlocking { if (wantFull) catalog.fullBackup() else catalog.backup() }
                 LanSyncProtocol.writeHead(out, 200, "application/octet-stream", file.length())
                 file.inputStream().use { it.copyTo(out) }
+            }
+            "/extensions" -> respondJson(out, 200, catalog.installedExtensions())
+            "/extension-apk" -> {
+                val pkg = request.query["pkg"].orEmpty()
+                val apk = catalog.extensionApkFile(pkg)
+                if (apk == null) {
+                    respondJson(out, 404, LanSyncProtocol.Error("extension not installed"))
+                    return
+                }
+                LanSyncProtocol.writeHead(out, 200, "application/vnd.android.package-archive", apk.length())
+                apk.inputStream().use { it.copyTo(out) }
             }
             "/file" -> {
                 val path = request.query["path"].orEmpty()
@@ -517,7 +530,7 @@ class LanSyncServer(
         const val UPLOAD_READ_TIMEOUT_MS = 120_000
         const val DRAIN_TIMEOUT_MS = 2_000
         const val DRAIN_MAX_BYTES = 1024L * 1024
-        val AUTHED_ROUTES = setOf("/manifest", "/backup", "/file")
+        val AUTHED_ROUTES = setOf("/manifest", "/backup", "/file", "/extensions", "/extension-apk")
         val SYNC_ROUTES = setOf("/changes", "/roles", "/roles/take", "/outbox")
         val KEYED_ROUTES = setOf("/queue", "/queue/claim", "/queue/release", "/downloads/done")
     }

@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.more.settings.screen.SettingsDataScreen
+import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.flow.collectLatest
 import mihon.app.di.appGraph
@@ -52,6 +53,19 @@ internal class StorageStep : OnboardingStep {
                     stringResource(MR.strings.app_name),
                     SettingsDataScreen.storageLocationText(storagePref),
                 ),
+            )
+
+            val suggestedFolder = remember {
+                when {
+                    BuildConfig.APPLICATION_ID.endsWith(".custom") -> "Mihon/custom"
+                    BuildConfig.APPLICATION_ID.endsWith(".temp") -> "Mihon/temp"
+                    else -> "Mihon"
+                }
+            }
+            Text(
+                "Suggested folder for this install: $suggestedFolder",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             Button(

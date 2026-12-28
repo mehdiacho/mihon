@@ -6,6 +6,7 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,10 +50,40 @@ object SettingsLanSyncScreen : SearchableSettings {
         }
 
         return listOf(
-            // Primary non-technical pairing flow: Scan QR code right at the top, followed by Linked devices.
+            // Primary non-technical pairing & phone-to-phone migration flow right at the top.
             Preference.PreferenceGroup(
                 title = stringResource(MR.strings.pref_lan_sync_links),
                 preferenceItems = listOf(
+                    Preference.PreferenceItem.CustomPreference(
+                        title = "Migrate from an existing device",
+                    ) {
+                        var migrating by rememberSaveable { mutableStateOf(false) }
+                        TextPreferenceWidget(
+                            title = "Migrate from an existing device",
+                            subtitle = "Bring over your library, settings, extension APKs & optional downloads from your old phone",
+                            onPreferenceClick = { migrating = true },
+                        )
+                        if (migrating) {
+                            MigrateDeviceDialog(
+                                onDismissRequest = { migrating = false },
+                            )
+                        }
+                    },
+                    Preference.PreferenceItem.CustomPreference(
+                        title = "Transfer to a new phone (Show QR code)",
+                    ) {
+                        var showingQr by rememberSaveable { mutableStateOf(false) }
+                        TextPreferenceWidget(
+                            title = "Transfer to a new phone (Show QR code)",
+                            subtitle = "Display a QR code on this phone so a new phone can copy everything over Wi-Fi",
+                            onPreferenceClick = { showingQr = true },
+                        )
+                        if (showingQr) {
+                            ShowTransferQrDialog(
+                                onDismissRequest = { showingQr = false },
+                            )
+                        }
+                    },
                     Preference.PreferenceItem.CustomPreference(
                         title = stringResource(MR.strings.pref_lan_sync_link_scan),
                     ) {

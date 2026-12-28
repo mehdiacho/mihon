@@ -1,8 +1,11 @@
 package mihon.data.lansync
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
+import androidx.core.content.pm.PackageInfoCompat
 import com.hippo.unifile.UniFile
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
@@ -10,8 +13,10 @@ import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.backup.create.BackupCreator
 import eu.kanade.tachiyomi.data.backup.create.BackupOptions
 import eu.kanade.tachiyomi.data.download.DownloadProvider
+import eu.kanade.tachiyomi.extension.util.ExtensionLoader
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.repository.ChapterRepository
@@ -49,8 +54,23 @@ class LanSyncCatalog(
     private val mutex = Mutex()
     private var entries: Map<String, Entry> = emptyMap()
 
+    @Serializable
+    data class ExtensionApkInfo(
+        val pkgName: String,
+        val name: String,
+        val versionName: String,
+        val versionCode: Long,
+        val sizeBytes: Long,
+    )
+
     private var backupFile: File? = null
     private var backupBuiltAt = 0L
+    private var fullBackupFile: File? = null
+    private var fullBackupBuiltAt = 0L
+    @Volatile
+    private var cachedExtensions: Map<String, Pair<ExtensionApkInfo, File>>? = null
+    @Volatile
+    private var cachedExtensionsAt = 0L
 
     suspend fun manifest(deviceName: String): LanSyncProtocol.Manifest = mutex.withLock {
         val backup = freshBackup()
@@ -64,6 +84,122 @@ class LanSyncCatalog(
     }
 
     suspend fun backup(): File = mutex.withLock { freshBackup() }
+
+    /**
+     * Full migration backup including private app settings & NAS settings.
+     * Served only to authenticated linked devices (`X-Link-Key`).
+     * Written atomically via a unique temp file so concurrent streams never observe partial writes.
+     */
+    suspend fun fullBackup(): File = mutex.withLock {
+        fullBackupFile?.takeIf { it.exists() && System.currentTimeMillis() - fullBackupBuiltAt < BACKUP_MAX_AGE_MS }
+            ?.let { return@withLock it }
+
+        val dir = File(context.cacheDir, "lansync").apply { mkdirs() }
+        val tmp = File(dir, "backup-full-${System.currentTimeMillis()}.part")
+        val target = File(dir, "backup-full.tachibk")
+        try {
+            backupCreatorFactory.create(isAutoBackup = false).backup(
+                Uri.fromFile(tmp),
+                BackupOptions(privateSettings = true, remoteStorage = true),
+            )
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+        fullBackupFile = target
+        fullBackupBuiltAt = System.currentTimeMillis()
+        target
+    }
+
+    /** Deletes any cached sensitive full backup when the LAN sync server stops. */
+    fun clearSensitiveCache() {
+        fullBackupFile?.delete()
+        fullBackupFile = null
+        fullBackupBuiltAt = 0L
+        File(context.cacheDir, "lansync/backup-full.tachibk").delete()
+    }
+
+    /**
+     * Lists all verified Mihon extensions currently installed on this phone (both shared APKs and
+     * private `.ext` files). Never exposes non-extension apps.
+     */
+    fun installedExtensions(): List<ExtensionApkInfo> = discoverExtensions(forceRefresh = true).values
+        .map { it.first }
+        .sortedBy { it.name.lowercase() }
+
+    /**
+     * Resolves an extension APK file strictly by exact package name match against installed Mihon
+     * extensions, preventing any arbitrary file or non-extension app access.
+     */
+    fun extensionApkFile(pkgName: String): File? {
+        if (pkgName.isBlank() || '/' in pkgName || '\\' in pkgName || ".." in pkgName) return null
+        return discoverExtensions(forceRefresh = false)[pkgName]?.second?.takeIf { it.isFile && it.canRead() }
+    }
+
+    private fun discoverExtensions(forceRefresh: Boolean): Map<String, Pair<ExtensionApkInfo, File>> {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            cachedExtensions?.takeIf { now - cachedExtensionsAt < BACKUP_MAX_AGE_MS }?.let { return it }
+        }
+        val out = LinkedHashMap<String, Pair<ExtensionApkInfo, File>>()
+        val pm = context.packageManager
+
+        // 1. Private extensions in filesDir/exts/*.ext (must declare tachiyomi.extension feature)
+        val privDir = File(context.filesDir, "exts")
+        privDir.listFiles { f -> f.isFile && f.name.endsWith(".ext") }.orEmpty().forEach { apk ->
+            val info = ExtensionLoader.getArchivePackageInfo(context, apk) ?: return@forEach
+            val isExt = info.reqFeatures?.any { it.name == "tachiyomi.extension" } == true
+            if (!isExt) return@forEach
+            val pkg = info.packageName ?: return@forEach
+            val label = info.applicationInfo?.let {
+                it.sourceDir = apk.absolutePath
+                it.publicSourceDir = apk.absolutePath
+                pm.getApplicationLabel(it)?.toString()
+            } ?: pkg
+            out[pkg] = ExtensionApkInfo(
+                pkgName = pkg,
+                name = label.removePrefix("Tachiyomi: ").removePrefix("Mihon: "),
+                versionName = info.versionName.orEmpty(),
+                versionCode = PackageInfoCompat.getLongVersionCode(info),
+                sizeBytes = apk.length(),
+            ) to apk
+        }
+
+        // 2. Shared extensions installed via Android PackageManager (GET_CONFIGURATIONS only, avoiding Binder 1MB limit)
+        val flags = PackageManager.GET_CONFIGURATIONS
+        val installed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getInstalledPackages(flags)
+        }
+        for (pkgInfo in installed) {
+            val isExt = pkgInfo.reqFeatures?.any { it.name == "tachiyomi.extension" } == true
+            if (!isExt) continue
+            val srcPath = pkgInfo.applicationInfo?.sourceDir ?: continue
+            val apk = File(srcPath)
+            if (!apk.isFile || !apk.canRead()) continue
+            val pkg = pkgInfo.packageName
+            val vc = PackageInfoCompat.getLongVersionCode(pkgInfo)
+            val existing = out[pkg]
+            if (existing != null && existing.first.versionCode >= vc) continue
+            val label = pkgInfo.applicationInfo?.let { pm.getApplicationLabel(it)?.toString() } ?: pkg
+            out[pkg] = ExtensionApkInfo(
+                pkgName = pkg,
+                name = label.removePrefix("Tachiyomi: ").removePrefix("Mihon: "),
+                versionName = pkgInfo.versionName.orEmpty(),
+                versionCode = vc,
+                sizeBytes = apk.length(),
+            ) to apk
+        }
+        cachedExtensions = out
+        cachedExtensionsAt = now
+        return out
+    }
 
     /** The manifest entry for [path], building the manifest first if nobody has asked for one yet. */
     suspend fun find(path: String): Pair<LanSyncProtocol.ManifestFile, UniFile>? {

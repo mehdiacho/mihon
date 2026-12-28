@@ -37,7 +37,10 @@ fun OnboardingScreen(
             ThemeStep(),
             StorageStep(),
             PermissionStep(),
-            GuidesStep(onRestoreBackup = onRestoreBackup),
+            GuidesStep(
+                onRestoreBackup = onRestoreBackup,
+                onMigrationComplete = onComplete,
+            ),
         )
     }
     val isLastStep = currentStep == steps.lastIndex
