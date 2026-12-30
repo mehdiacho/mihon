@@ -1,9 +1,12 @@
 package eu.kanade.presentation.more.settings.screen
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -32,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import eu.kanade.tachiyomi.BuildConfig
@@ -77,7 +83,9 @@ import mihon.data.lansync.LanSyncLink
 import mihon.data.lansync.LanSyncMigrationService
 import mihon.data.lansync.LanSyncProtocol
 import mihon.data.lansync.LanSyncServer
+import mihon.data.lansync.MigrateNfcSession
 import mihon.data.lansync.QrCodeMatrix
+import mihon.data.lansync.WifiDirectTransfer
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
@@ -373,11 +381,28 @@ fun SendMigrationOfferDialog(
     var connected by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            WifiDirectTransfer.disconnectFromGroup()
+        }
+    }
+
     LaunchedEffect(inviteUri) {
         val invite = LanSyncLink.parseMigrateInvite(inviteUri)
         if (invite == null || invite.code.isNullOrBlank()) {
             error = "Invalid transfer QR code"
             return@LaunchedEffect
+        }
+        val wdSsid = invite.wifiDirectSsid
+        val wdPass = invite.wifiDirectPass
+        if (!wdSsid.isNullOrBlank() && !wdPass.isNullOrBlank()) {
+            status = "Joining Wi-Fi Direct ($wdSsid)…"
+            val joined = WifiDirectTransfer.connectToGroup(context, wdSsid, wdPass)
+            if (joined.isFailure) {
+                error = joined.exceptionOrNull()?.message ?: "Could not join Wi-Fi Direct"
+                return@LaunchedEffect
+            }
+            status = "Connecting to your new phone over Wi-Fi Direct…"
         }
         val isLoopbackInvite = invite.host == "127.0.0.1" ||
             invite.host == "::1" ||
@@ -536,6 +561,8 @@ fun MigrateDeviceDialog(
     var manualAddress by rememberSaveable { mutableStateOf("") }
     var manualCode by rememberSaveable { mutableStateOf("") }
     var selectedSourceKey by rememberSaveable { mutableStateOf("this") }
+    var useWifiDirect by rememberSaveable { mutableStateOf(false) }
+    val wifiDirectState by WifiDirectTransfer.groupState.collectAsStateWithLifecycle()
     val selectedMigrateHost = when (selectedSourceKey) {
         "custom" -> "migrate-custom"
         "temp" -> "migrate-temp"
@@ -544,6 +571,46 @@ fun MigrateDeviceDialog(
     }
     val installedSiblings = remember(context) { detectInstalledSiblings(context) }
     val scope = rememberCoroutineScope()
+
+    val wifiDirectPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        if (grants.values.all { it }) {
+            useWifiDirect = true
+            scope.launch { WifiDirectTransfer.startGroup(context) }
+        } else {
+            context.toast("Nearby Wi-Fi permission is needed for Wi-Fi Direct")
+        }
+    }
+
+    val toggleWifiDirect: (Boolean) -> Unit = { enable ->
+        if (!enable) {
+            useWifiDirect = false
+            WifiDirectTransfer.stopGroup()
+        } else {
+            val requiredPerms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+            } else {
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+            val granted = requiredPerms.all {
+                ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+            }
+            if (granted) {
+                useWifiDirect = true
+                scope.launch { WifiDirectTransfer.startGroup(context) }
+            } else {
+                wifiDirectPermLauncher.launch(requiredPerms)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            MigrateNfcSession.activeInviteUri = null
+            WifiDirectTransfer.stopGroup()
+        }
+    }
 
     // Start local receiver on IO thread so the old phone can hand off immediately after scanning
     LaunchedEffect(Unit) {
@@ -554,8 +621,13 @@ fun MigrateDeviceDialog(
     }
 
     val running = serverState as? LanSyncServer.State.Running
-    val primaryHost = running?.addresses?.firstOrNull()
-    val migrateQrUri = remember(primaryHost, running?.port, code, selectedMigrateHost) {
+    val wdReady = wifiDirectState as? WifiDirectTransfer.GroupState.Ready
+    val primaryHost = if (useWifiDirect && wdReady != null) {
+        wdReady.host
+    } else {
+        running?.addresses?.firstOrNull()
+    }
+    val migrateQrUri = remember(primaryHost, running?.port, code, selectedMigrateHost, useWifiDirect, wdReady) {
         if (primaryHost != null && running != null && code.length == 6) {
             LanSyncLink.Invite(
                 host = primaryHost,
@@ -564,7 +636,16 @@ fun MigrateDeviceDialog(
                 profileId = null,
                 profileName = null,
                 code = code,
+                wifiDirectSsid = if (useWifiDirect) wdReady?.ssid else null,
+                wifiDirectPass = if (useWifiDirect) wdReady?.passphrase else null,
             ).toMigrateUri(selectedMigrateHost)
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(migrateQrUri, migState, incomingOffer) {
+        MigrateNfcSession.activeInviteUri = if (migState == DeviceMigrator.State.Idle && incomingOffer == null) {
+            migrateQrUri
         } else {
             null
         }
@@ -947,11 +1028,51 @@ fun MigrateDeviceDialog(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Open the Camera app on your old phone and scan this QR code.",
+                                text = "Scan this QR code with your old phone's Camera, or tap the backs of both phones together.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                FilterChip(
+                                    selected = !useWifiDirect,
+                                    onClick = { toggleWifiDirect(false) },
+                                    label = { Text("Same Wi-Fi") },
+                                    shape = CircleShape,
+                                )
+                                FilterChip(
+                                    selected = useWifiDirect,
+                                    onClick = { toggleWifiDirect(true) },
+                                    label = { Text("Wi-Fi Direct (Faster)") },
+                                    shape = CircleShape,
+                                )
+                            }
+                            if (useWifiDirect) {
+                                val wdStatus = when (val ws = wifiDirectState) {
+                                    WifiDirectTransfer.GroupState.Starting -> "Starting direct 5 GHz link…"
+                                    is WifiDirectTransfer.GroupState.Ready -> "Direct link ready (${ws.ssid})"
+                                    is WifiDirectTransfer.GroupState.Error -> ws.message
+                                    WifiDirectTransfer.GroupState.Idle -> null
+                                }
+                                if (wdStatus != null) {
+                                    Text(
+                                        text = wdStatus,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (wifiDirectState is WifiDirectTransfer.GroupState.Error) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                }
+                            }
 
                             if (installedSiblings.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(16.dp))
@@ -1041,7 +1162,24 @@ fun MigrateDeviceDialog(
                                 )
                                 Spacer(modifier = Modifier.height(14.dp))
                                 QrCodeCard(qrMatrix)
-                                Spacer(modifier = Modifier.height(18.dp))
+                                Spacer(modifier = Modifier.height(14.dp))
+                                // Google Passkey-style NFC tap-to-pair banner alongside the QR code
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                    ),
+                                ) {
+                                    Text(
+                                        text = "Or tap phones together (NFC ready)",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(12.dp))
                                 Surface(
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.surfaceContainer,

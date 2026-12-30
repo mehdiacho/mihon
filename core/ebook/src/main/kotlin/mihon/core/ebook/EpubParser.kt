@@ -32,9 +32,6 @@ object EpubParser {
                 }
                 val norm = HtmlSanitizer.normalizeArchivePath(entry.name)
                     ?: throw EbookException.UnsafePathException(entry.name)
-                if (norm.equals("META-INF/encryption.xml", ignoreCase = true)) {
-                    throw EbookException.DrmProtectedException()
-                }
                 val declared = entry.size
                 if (declared > EbookLimits.MAX_ENTRY_BYTES) {
                     throw EbookException.TooLargeException(
@@ -47,6 +44,9 @@ object EpubParser {
             }
         }
 
+        // Note: META-INF/encryption.xml is intentionally not rejected here because many retail EPUBs
+        // include it solely for font obfuscation, causing false positives.
+
         val opfPath = resolveOpfPath(entries)
         val opfBytes = entries[opfPath.lowercase()]
             ?: throw EbookException.InvalidFormatException("Missing OPF package: $opfPath")
@@ -58,7 +58,9 @@ object EpubParser {
             .mapNotNull { it.text().let(HtmlSanitizer::collapseAsciiWhitespace).takeIf(String::isNotEmpty) }
         val author = authors.takeIf { it.isNotEmpty() }?.joinToString(", ")
         val description = opfDoc.select("metadata > dc|description, metadata > description")
-            .firstOrNull()?.text()?.let(HtmlSanitizer::collapseAsciiWhitespace)?.takeIf { it.isNotEmpty() }
+            .firstOrNull()?.text()
+            ?.let(::cleanHtmlDescription)
+            ?.takeIf { it.isNotEmpty() }
         val subjects = opfDoc.select("metadata > dc|subject, metadata > subject")
             .mapNotNull { it.text().let(HtmlSanitizer::collapseAsciiWhitespace).takeIf(String::isNotEmpty) }
         val coverMetaId = opfDoc.select("metadata > meta[name=cover]")
@@ -329,5 +331,19 @@ object EpubParser {
             }
             collectTocTitles(entry.children, out)
         }
+    }
+
+    private fun cleanHtmlDescription(raw: String): String {
+        val withBreaks = raw
+            .replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .replace(Regex("(?i)</p\\s*>"), "\n\n")
+            .replace(Regex("(?i)</div\\s*>"), "\n")
+        val text = Jsoup.parse(withBreaks).wholeText()
+        return text
+            .lines()
+            .map { it.trim() }
+            .joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
     }
 }

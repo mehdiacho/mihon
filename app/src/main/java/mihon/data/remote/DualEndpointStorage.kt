@@ -23,9 +23,21 @@ enum class EndpointMode(val prefetchAhead: Int, val keepBehind: Int) {
  */
 class DualEndpointStorage(
     private val primary: RemoteStorage,
-    private val fallback: RemoteStorage?,
+    private val fallbacks: List<RemoteStorage>,
     private val lanProbeTimeoutMs: Long = DEFAULT_LAN_PROBE_TIMEOUT_MS,
 ) : RemoteStorage {
+
+    constructor(
+        primary: RemoteStorage,
+        fallback: RemoteStorage?,
+        lanProbeTimeoutMs: Long = DEFAULT_LAN_PROBE_TIMEOUT_MS,
+    ) : this(primary, listOfNotNull(fallback), lanProbeTimeoutMs)
+
+    @Volatile
+    private var activeFallback: RemoteStorage? = fallbacks.firstOrNull()
+
+    private val fallback: RemoteStorage?
+        get() = activeFallback ?: fallbacks.firstOrNull()
 
     private val _mode = AtomicReference(EndpointMode.LAN)
 
@@ -52,35 +64,49 @@ class DualEndpointStorage(
         _mode.set(EndpointMode.LAN)
     }
 
-    /** Probes primary (LAN) first, then fallback (Remote), updating [activeMode]. */
+    /** Probes primary (LAN) first, then each fallback/external endpoint in priority order, updating [activeMode]. */
     fun reprobe(): EndpointMode {
         if (primary.probe(lanProbeTimeoutMs)) {
             markLanOk()
             return EndpointMode.LAN
         }
         lastLanOkMs = 0L
-        if (fallback != null && fallback.probe(maxOf(lanProbeTimeoutMs, 2000L))) {
-            _mode.set(EndpointMode.REMOTE)
-            return EndpointMode.REMOTE
+        val fbTimeout = maxOf(lanProbeTimeoutMs, 2000L)
+        for (candidate in fallbacks) {
+            if (candidate.probe(fbTimeout)) {
+                activeFallback = candidate
+                _mode.set(EndpointMode.REMOTE)
+                return EndpointMode.REMOTE
+            }
         }
         _mode.set(EndpointMode.OFFLINE)
         return EndpointMode.OFFLINE
     }
 
     private fun <T> withFailoverResult(op: (RemoteStorage) -> Result<T>): Result<T> {
-        if (activeMode == EndpointMode.REMOTE && fallback != null) {
-            val res = op(fallback)
+        val currentFb = fallback
+        if (activeMode == EndpointMode.REMOTE && currentFb != null) {
+            val res = op(currentFb)
             if (res.isSuccess) return res
-            // Check if we returned to LAN before failing.
+            // Check if we returned to LAN before trying other fallbacks.
             if (primary.probe(lanProbeTimeoutMs)) {
                 markLanOk()
                 return op(primary)
+            }
+            for (candidate in fallbacks) {
+                if (candidate === currentFb) continue
+                val alt = op(candidate)
+                if (alt.isSuccess) {
+                    activeFallback = candidate
+                    _mode.set(EndpointMode.REMOTE)
+                    return alt
+                }
             }
             _mode.set(EndpointMode.OFFLINE)
             return res
         }
 
-        val primaryReachable = fallback == null || lanProbeIsFresh() || primary.probe(lanProbeTimeoutMs)
+        val primaryReachable = fallbacks.isEmpty() || lanProbeIsFresh() || primary.probe(lanProbeTimeoutMs)
         if (primaryReachable) {
             val res = op(primary)
             if (res.isSuccess) {
@@ -88,7 +114,7 @@ class DualEndpointStorage(
                 return res
             }
             lastLanOkMs = 0L
-            if (fallback == null) {
+            if (fallbacks.isEmpty()) {
                 _mode.set(EndpointMode.OFFLINE)
                 return res
             }
@@ -96,32 +122,42 @@ class DualEndpointStorage(
             lastLanOkMs = 0L
         }
 
-        val fb = fallback
-        val fbRes = op(fb)
-        if (fbRes.isSuccess) {
-            _mode.set(EndpointMode.REMOTE)
-        } else {
-            _mode.set(EndpointMode.OFFLINE)
+        var lastRes: Result<T>? = null
+        for (candidate in fallbacks) {
+            val fbRes = op(candidate)
+            if (fbRes.isSuccess) {
+                activeFallback = candidate
+                _mode.set(EndpointMode.REMOTE)
+                return fbRes
+            }
+            lastRes = fbRes
         }
-        return fbRes
+        _mode.set(EndpointMode.OFFLINE)
+        return lastRes ?: op(primary)
     }
 
     private fun <T> withFailoverNullable(op: (RemoteStorage) -> T?): T? {
-        if (activeMode == EndpointMode.REMOTE && fallback != null) {
-            return op(fallback)
+        val currentFb = fallback
+        if (activeMode == EndpointMode.REMOTE && currentFb != null) {
+            val res = op(currentFb)
+            if (res != null) return res
         }
-        if (fallback == null || lanProbeIsFresh() || primary.probe(lanProbeTimeoutMs)) {
+        if (fallbacks.isEmpty() || lanProbeIsFresh() || primary.probe(lanProbeTimeoutMs)) {
             markLanOk()
             return op(primary)
         }
         lastLanOkMs = 0L
-        val res = op(fallback)
-        if (res != null || fallback.probe(maxOf(lanProbeTimeoutMs, 2000L))) {
-            _mode.set(EndpointMode.REMOTE)
-        } else {
-            _mode.set(EndpointMode.OFFLINE)
+        val fbTimeout = maxOf(lanProbeTimeoutMs, 2000L)
+        for (candidate in fallbacks) {
+            val res = op(candidate)
+            if (res != null || candidate.probe(fbTimeout)) {
+                activeFallback = candidate
+                _mode.set(EndpointMode.REMOTE)
+                return res
+            }
         }
-        return res
+        _mode.set(EndpointMode.OFFLINE)
+        return null
     }
 
     override fun testConnection(): Result<Unit> = withFailoverResult { it.testConnection() }

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -695,7 +696,7 @@ class MainActivity : BaseActivity() {
                 }
                 null
             }
-            Intent.ACTION_VIEW -> {
+            Intent.ACTION_VIEW, NfcAdapter.ACTION_NDEF_DISCOVERED -> {
                 // Fork: a TachiMana link invite opens the link dialog, filled in, over whatever is on screen. It used
                 // to push the LAN sync settings; a second scan then put two of that screen in the transition at once,
                 // which Compose rejects as a duplicate key and crashes.

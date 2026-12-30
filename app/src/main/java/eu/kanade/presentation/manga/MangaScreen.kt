@@ -304,7 +304,9 @@ private fun MangaScreenSmallImpl(
     onInvertSelection: () -> Unit,
 ) {
     val chapterListState = rememberLazyListState()
-    var selectedBookTab by rememberSaveable { mutableStateOf(BookDetailTab.CHAPTERS) }
+    var selectedBookTab by rememberSaveable(state.manga.id) {
+        mutableStateOf(if (state.manga.isEbook) BookDetailTab.TOC else BookDetailTab.CHAPTERS)
+    }
     val flatToc = remember(state.ebookToc) { flattenBookToc(state.ebookToc) }
     val isPdf = remember(state.manga.ebookFormat) {
         state.manga.ebookFormat.equals("pdf", ignoreCase = true)
@@ -375,7 +377,7 @@ private fun MangaScreenSmallImpl(
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         floatingActionButton = {
-            val isFABVisible = state.hasUnreadChapters && !isAnySelected
+            val isFABVisible = state.hasUnreadChapters && !isAnySelected && !state.manga.isEbook
             SmallExtendedFloatingActionButton(
                 text = {
                     Text(
@@ -447,6 +449,7 @@ private fun MangaScreenSmallImpl(
                             onTrackingClicked = onTrackingClicked,
                             onEditIntervalClicked = onEditIntervalClicked,
                             onEditCategory = onEditCategoryClicked,
+                            isEbook = state.manga.isEbook,
                         )
                     }
 
@@ -456,7 +459,11 @@ private fun MangaScreenSmallImpl(
                     ) {
                         ExpandableMangaDescription(
                             defaultExpandState = state.isFromSource,
-                            description = state.manga.description,
+                            description = if (state.manga.isEbook) {
+                                cleanBookDescriptionForDisplay(state.manga.description)
+                            } else {
+                                state.manga.description
+                            },
                             tagsProvider = { state.manga.genre },
                             notes = state.manga.notes,
                             onTagSearch = onTagSearch,
@@ -612,7 +619,9 @@ fun MangaScreenLargeImpl(
     var topBarHeight by remember { mutableIntStateOf(0) }
 
     val chapterListState = rememberLazyListState()
-    var selectedBookTab by rememberSaveable { mutableStateOf(BookDetailTab.CHAPTERS) }
+    var selectedBookTab by rememberSaveable(state.manga.id) {
+        mutableStateOf(if (state.manga.isEbook) BookDetailTab.TOC else BookDetailTab.CHAPTERS)
+    }
     val flatToc = remember(state.ebookToc) { flattenBookToc(state.ebookToc) }
     val isPdf = remember(state.manga.ebookFormat) {
         state.manga.ebookFormat.equals("pdf", ignoreCase = true)
@@ -667,7 +676,7 @@ fun MangaScreenLargeImpl(
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         floatingActionButton = {
-            val isFABVisible = state.hasUnreadChapters && !isAnySelected
+            val isFABVisible = state.hasUnreadChapters && !isAnySelected && !state.manga.isEbook
             SmallExtendedFloatingActionButton(
                 text = {
                     Text(
@@ -727,10 +736,15 @@ fun MangaScreenLargeImpl(
                             onTrackingClicked = onTrackingClicked,
                             onEditIntervalClicked = onEditIntervalClicked,
                             onEditCategory = onEditCategoryClicked,
+                            isEbook = state.manga.isEbook,
                         )
                         ExpandableMangaDescription(
                             defaultExpandState = true,
-                            description = state.manga.description,
+                            description = if (state.manga.isEbook) {
+                                cleanBookDescriptionForDisplay(state.manga.description)
+                            } else {
+                                state.manga.description
+                            },
                             tagsProvider = { state.manga.genre },
                             notes = state.manga.notes,
                             onTagSearch = onTagSearch,
@@ -963,4 +977,26 @@ private fun onChapterItemClick(
         isAnyChapterSelected -> onToggleSelection(true)
         else -> onChapterClicked(chapterItem.chapter)
     }
+}
+
+private fun cleanBookDescriptionForDisplay(raw: String?): String? {
+    if (raw.isNullOrBlank()) return raw
+    if ('<' !in raw && '&' !in raw) return raw
+    val withBreaks = raw
+        .replace(Regex("(?i)<br\\s*/?>"), "\n")
+        .replace(Regex("(?i)</p\\s*>"), "\n\n")
+        .replace(Regex("(?i)</div\\s*>"), "\n")
+        .replace(Regex("<[^>]+>"), "")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+    return withBreaks
+        .lines()
+        .map { it.trim() }
+        .joinToString("\n")
+        .replace(Regex("\n{3,}"), "\n\n")
+        .trim()
 }
