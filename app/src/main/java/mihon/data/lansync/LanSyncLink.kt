@@ -79,6 +79,8 @@ object LanSyncLink {
         val profileId: String?,
         val profileName: String?,
         val code: String?,
+        val wifiDirectSsid: String? = null,
+        val wifiDirectPass: String? = null,
     ) {
         fun toUri(): String = buildString {
             append("$INVITE_SCHEME://link?h=").append(encode("${formatHost(host)}:$port"))
@@ -92,6 +94,8 @@ object LanSyncLink {
             val targetHost = hostName.trim().ifEmpty { "migrate" }
             append("$INVITE_SCHEME://$targetHost?h=").append(encode("${formatHost(host)}:$port"))
             code?.let { append("&c=").append(encode(it)) }
+            wifiDirectSsid?.takeIf { it.isNotBlank() }?.let { append("&ws=").append(encode(it)) }
+            wifiDirectPass?.takeIf { it.isNotBlank() }?.let { append("&wp=").append(encode(it)) }
         }
     }
 
@@ -196,6 +200,8 @@ object LanSyncLink {
             profileId = params["p"]?.takeIf { it.isNotBlank() },
             profileName = params["n"]?.takeIf { it.isNotBlank() },
             code = params["c"]?.filter(Char::isDigit)?.takeIf { it.isNotEmpty() },
+            wifiDirectSsid = params["ws"]?.takeIf { it.isNotBlank() },
+            wifiDirectPass = params["wp"]?.takeIf { it.isNotBlank() },
         )
     }
 

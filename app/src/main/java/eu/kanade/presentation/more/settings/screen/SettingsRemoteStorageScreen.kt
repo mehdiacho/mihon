@@ -4,11 +4,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +49,7 @@ import mihon.data.remote.RemoteHealth
 import mihon.data.remote.RemoteIndexSweep
 import mihon.data.remote.RemoteMaintenance
 import mihon.data.remote.RemoteRole
+import mihon.data.remote.RemoteStoragePreferences
 import mihon.data.remote.formatBytes
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
@@ -78,6 +85,8 @@ object SettingsRemoteStorageScreen : SearchableSettings {
         val fallbackPort by prefs.fallbackPort.collectAsState()
         val fallbackUseHttps by prefs.fallbackUseHttps.collectAsState()
         val fallbackFolder by prefs.fallbackFolder.collectAsState()
+        val extraEndpointsRaw by prefs.extraEndpointsJson.collectAsState()
+        val extraEndpoints = remember(extraEndpointsRaw) { prefs.extraEndpoints() }
         val username by prefs.username.collectAsState()
         val password by prefs.password.collectAsState()
         val cacheSizeMb by prefs.cacheSizeMb.collectAsState()
@@ -104,6 +113,7 @@ object SettingsRemoteStorageScreen : SearchableSettings {
             fallbackPort,
             fallbackUseHttps,
             fallbackFolder,
+            extraEndpointsRaw,
         ) {
             if (enabled && (host.isNotBlank() || fallbackHost.isNotBlank())) {
                 health.check()
@@ -156,6 +166,32 @@ object SettingsRemoteStorageScreen : SearchableSettings {
                         title = "Fallback folder",
                         subtitle = fallbackFolder.ifEmpty { "Same as primary folder" },
                     ),
+                    Preference.PreferenceItem.CustomPreference(
+                        title = "Additional addresses",
+                    ) {
+                        var showDialog by remember { mutableStateOf(false) }
+                        TextPreferenceWidget(
+                            title = "Additional addresses",
+                            subtitle = if (extraEndpoints.isEmpty()) {
+                                "Add extra LAN, Tailscale, or external addresses (auto-failover in order)"
+                            } else {
+                                extraEndpoints.joinToString(" · ") { ep ->
+                                    ep.label.ifBlank { ep.host }
+                                }
+                            },
+                            onPreferenceClick = { showDialog = true },
+                        )
+                        if (showDialog) {
+                            ExtraEndpointsDialog(
+                                endpoints = extraEndpoints,
+                                onAdd = { ep -> prefs.setExtraEndpoints(extraEndpoints + ep) },
+                                onRemove = { idx ->
+                                    prefs.setExtraEndpoints(extraEndpoints.filterIndexed { i, _ -> i != idx })
+                                },
+                                onDismissRequest = { showDialog = false },
+                            )
+                        }
+                    },
                     Preference.PreferenceItem.EditTextPreference(
                         preference = prefs.username,
                         title = stringResource(MR.strings.pref_remote_storage_username),
@@ -568,6 +604,130 @@ private fun UnlockNasPasswordDialog(
         dismissButton = {
             TextButton(onClick = onDiscard) {
                 Text(stringResource(MR.strings.restore_nas_password_discard))
+            }
+        },
+    )
+}
+
+@Composable
+private fun ExtraEndpointsDialog(
+    endpoints: List<RemoteStoragePreferences.ExtraEndpoint>,
+    onAdd: (RemoteStoragePreferences.ExtraEndpoint) -> Unit,
+    onRemove: (Int) -> Unit,
+    onDismissRequest: () -> Unit,
+) {
+    var label by remember { mutableStateOf("") }
+    var host by remember { mutableStateOf("") }
+    var port by remember { mutableStateOf("") }
+    var folder by remember { mutableStateOf("") }
+    var useHttps by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        title = { Text("Additional NAS addresses") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Tried automatically in order whenever the primary address isn't reachable (e.g. Tailscale, external domain).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (endpoints.isNotEmpty()) {
+                    endpoints.forEachIndexed { idx, ep ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ep.label.ifBlank { ep.host },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    text = "${if (ep.useHttps) "https" else "http"}://${ep.host}" +
+                                        (if (ep.port.isNotBlank()) ":${ep.port}" else "") +
+                                        (if (ep.folder.isNotBlank()) "/${ep.folder}" else ""),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = { onRemove(idx) }) {
+                                Text("Remove")
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Label (e.g. Tailscale, External)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = host,
+                    onValueChange = { host = it },
+                    label = { Text("Host / IP") },
+                    placeholder = { Text("100.x.x.x or nas.example.com") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = port,
+                    onValueChange = { port = it.filter(Char::isDigit).take(5) },
+                    label = { Text("Port (optional)") },
+                    placeholder = { Text("25601 or 443") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = folder,
+                    onValueChange = { folder = it },
+                    label = { Text("Folder (optional, defaults to primary)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Use HTTPS", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = useHttps, onCheckedChange = { useHttps = it })
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = host.trim().isNotEmpty(),
+                onClick = {
+                    onAdd(
+                        RemoteStoragePreferences.ExtraEndpoint(
+                            label = label.trim(),
+                            host = host.trim(),
+                            port = port.trim(),
+                            useHttps = useHttps,
+                            folder = folder.trim(),
+                        ),
+                    )
+                    label = ""
+                    host = ""
+                    port = ""
+                    folder = ""
+                },
+            ) {
+                Text("Add")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismissRequest) {
+                Text("Done")
             }
         },
     )

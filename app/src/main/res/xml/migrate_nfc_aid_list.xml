@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/pref_category_lan_sync"
+    android:requireDeviceUnlock="true">
+    <aid-group
+        android:category="other"
+        android:description="@string/pref_category_lan_sync">
+        <!-- NFC Forum Type 4 Tag NDEF Application AID (zero-app-open tap on old phone) -->
+        <aid-filter android:name="D2760000850101" />
+        <!-- Custom TachiMana direct tap AID -->
+        <aid-filter android:name="F054414348494D414E41" />
+    </aid-group>
+</host-apdu-service>

@@ -36,10 +36,10 @@ class RemoteClientProvider(
         password: String = preferences.password.get(),
     ): RemoteStorage? {
         val primary = buildAt(url, username, password) ?: return null
-        val fallbackUrl = preferences.fallbackCollectionUrl()
-        if (fallbackUrl.isBlank() || fallbackUrl == url) return primary
-        val fallback = buildAt(fallbackUrl, username, password) ?: return primary
-        return DualEndpointStorage(primary = primary, fallback = fallback)
+        val fallbacks = preferences.allFallbackCollectionUrls(url)
+            .mapNotNull { buildAt(it, username, password) }
+        if (fallbacks.isEmpty()) return primary
+        return DualEndpointStorage(primary = primary, fallbacks = fallbacks)
     }
 
     /**

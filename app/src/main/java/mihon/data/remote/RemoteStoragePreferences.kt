@@ -3,6 +3,9 @@ package mihon.data.remote
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
@@ -40,6 +43,9 @@ class RemoteStoragePreferences(
     val fallbackPort: Preference<String> = preferenceStore.getString("remote_storage_fallback_port", "")
     val fallbackUseHttps: Preference<Boolean> = preferenceStore.getBoolean("remote_storage_fallback_https", true)
     val fallbackFolder: Preference<String> = preferenceStore.getString("remote_storage_fallback_folder", "")
+
+    /** Additional ordered remote addresses (e.g. Home LAN, Tailscale, External HTTPS domain). */
+    val extraEndpointsJson: Preference<String> = preferenceStore.getString("remote_storage_extra_endpoints", "[]")
 
     /** Phase 1: Idle TTL Decay window in days (blueprint §3.3: default 3 days). */
     val idleTtlDays: Preference<Int> = preferenceStore.getInt("remote_storage_idle_ttl_days", 3)
@@ -151,6 +157,48 @@ class RemoteStoragePreferences(
         return if (f.isEmpty()) server else "$server/$f"
     }
 
+    @Serializable
+    data class ExtraEndpoint(
+        val label: String = "",
+        val host: String,
+        val port: String = "",
+        val useHttps: Boolean = true,
+        val folder: String = "",
+    ) {
+        fun collectionUrl(defaultFolder: String): String {
+            val h = host.trim().trimEnd('/').substringAfter("://")
+            if (h.isEmpty()) return ""
+            val scheme = if (useHttps) "https" else "http"
+            val p = port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
+            val server = if (p == null) "$scheme://$h" else "$scheme://$h:$p"
+            val f = (folder.trim().ifEmpty { defaultFolder.trim() }).trim('/')
+            return if (f.isEmpty()) server else "$server/$f"
+        }
+    }
+
+    fun extraEndpoints(): List<ExtraEndpoint> =
+        runCatching { extraJson.decodeFromString<List<ExtraEndpoint>>(extraEndpointsJson.get()) }
+            .getOrDefault(emptyList())
+
+    fun setExtraEndpoints(endpoints: List<ExtraEndpoint>) {
+        extraEndpointsJson.set(extraJson.encodeToString(endpoints))
+    }
+
+    /** All configured fallback/external collection URLs in priority order (deduped). */
+    fun allFallbackCollectionUrls(primaryUrl: String = collectionUrl()): List<String> {
+        val defaultFolder = folder.get()
+        val seen = LinkedHashSet<String>()
+        if (primaryUrl.isNotBlank()) seen.add(primaryUrl)
+        val out = mutableListOf<String>()
+        val fb = fallbackCollectionUrl()
+        if (fb.isNotBlank() && seen.add(fb)) out.add(fb)
+        for (ep in extraEndpoints()) {
+            val u = ep.collectionUrl(defaultFolder)
+            if (u.isNotBlank() && seen.add(u)) out.add(u)
+        }
+        return out
+    }
+
     /**
      * Splits the old single URL field into the parts above.
      *
@@ -171,6 +219,7 @@ class RemoteStoragePreferences(
 
     companion object {
         val PASSWORD_KEY = Preference.privateKey("remote_storage_password")
+        private val extraJson = Json { ignoreUnknownKeys = true }
     }
 }
 

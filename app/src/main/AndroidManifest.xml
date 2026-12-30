@@ -6,6 +6,18 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-feature
+        android:name="android.hardware.nfc"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.nfc.hce"
+        android:required="false" />
 
     <!-- Storage -->
     <uses-permission
@@ -97,6 +109,7 @@
             <!-- Fork: variant-specific Smart Switch migration & link invites so each installed variant resolves directly without an OS chooser. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.nfc.action.NDEF_DISCOVERED" />
 
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
@@ -159,6 +172,19 @@
             android:name=".crash.CrashActivity"
             android:exported="false"
             android:process=":error_handler" />
+
+        <!-- Fork: NFC Tap-to-Pair Type 4 NDEF Host Card Emulation (active only while Smart Switch QR screen is open) -->
+        <service
+            android:name="mihon.data.lansync.MigrateNfcHceService"
+            android:exported="true"
+            android:permission="android.permission.BIND_NFC_SERVICE">
+            <intent-filter>
+                <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.nfc.cardemulation.host_apdu_service"
+                android:resource="@xml/migrate_nfc_aid_list" />
+        </service>
 
         <activity
             android:name=".ui.deeplink.DeepLinkActivity"

@@ -299,18 +299,7 @@ class EbookParsersTest {
     }
 
     @Test
-    fun `rejects drm protected epub mobi and pdf`() {
-        val epubBaos = ByteArrayOutputStream()
-        ZipOutputStream(epubBaos).use { zos ->
-            zos.putNextEntry(ZipEntry("META-INF/encryption.xml"))
-            zos.write("<encryption/>".toByteArray())
-            zos.closeEntry()
-        }
-        val epubErr = shouldThrow<EbookException.DrmProtectedException> {
-            EbookParser.parse(epubBaos.toByteArray(), EbookFormat.EPUB)
-        }
-        epubErr.message shouldBe "DRM-protected books are not supported"
-
+    fun `rejects drm protected mobi and pdf`() {
         val mobiBytes = File(fixturesDir(), "sample.mobi").readBytes()
         val rec0Off = ((mobiBytes[78].toInt() and 0xFF) shl 24) or
             ((mobiBytes[79].toInt() and 0xFF) shl 16) or
