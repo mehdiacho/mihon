@@ -1,8 +1,10 @@
 package eu.kanade.presentation.library
 
 import android.content.res.Configuration
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.components.TabbedDialog
 import eu.kanade.presentation.components.TabbedDialogPaddings
 import eu.kanade.tachiyomi.ui.library.LibrarySettingsViewModel
@@ -23,6 +26,7 @@ import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.Refresh
 import tachiyomi.core.common.preference.TriState
 import tachiyomi.domain.category.model.Category
+import tachiyomi.domain.ebook.model.LibraryMediaFilter
 import tachiyomi.domain.library.model.LibraryDisplayMode
 import tachiyomi.domain.library.model.LibrarySort
 import tachiyomi.domain.library.model.sort
@@ -32,9 +36,11 @@ import tachiyomi.presentation.core.components.BaseSortItem
 import tachiyomi.presentation.core.components.CheckboxItem
 import tachiyomi.presentation.core.components.HeadingItem
 import tachiyomi.presentation.core.components.SettingsChipRow
+import tachiyomi.presentation.core.components.SettingsItemsPaddings
 import tachiyomi.presentation.core.components.SliderItem
 import tachiyomi.presentation.core.components.SortItem
 import tachiyomi.presentation.core.components.TriStateItem
+import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 
@@ -77,9 +83,33 @@ fun LibrarySettingsDialog(
 private fun ColumnScope.FilterPage(
     viewModel: LibrarySettingsViewModel,
 ) {
+    val mediaFilter by viewModel.libraryPreferences.libraryMediaFilter.collectAsState()
     val filterDownloaded by viewModel.libraryPreferences.filterDownloaded.collectAsState()
     val downloadedOnly by viewModel.preferences.downloadedOnly.collectAsState()
     val autoUpdateMangaRestrictions by viewModel.libraryPreferences.autoUpdateMangaRestrictions.collectAsState()
+
+    HeadingItem("Media")
+    FlowRow(
+        modifier = Modifier.padding(
+            start = SettingsItemsPaddings.Horizontal,
+            end = SettingsItemsPaddings.Horizontal,
+            bottom = 4.dp,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+    ) {
+        val mediaOptions = listOf(
+            LibraryMediaFilter.ALL to stringResource(MR.strings.all),
+            LibraryMediaFilter.MANGA to "Manga",
+            LibraryMediaFilter.BOOKS to "Books",
+        )
+        mediaOptions.forEach { (filter, label) ->
+            FilterChip(
+                selected = mediaFilter == filter,
+                onClick = { viewModel.setMediaFilter(filter) },
+                label = { Text(label) },
+            )
+        }
+    }
 
     TriStateItem(
         label = stringResource(MR.strings.label_downloaded),

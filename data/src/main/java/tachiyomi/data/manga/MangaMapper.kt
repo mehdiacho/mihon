@@ -30,6 +30,8 @@ object MangaMapper {
         stateChapterFetchInterval: Long,
         stateCoverLastModified: Instant?,
         stateInitialized: Boolean,
+        mediaType: Long,
+        ebookFormat: String?,
     ): Manga = Manga(
         id = id,
         source = sourceId,
@@ -52,6 +54,8 @@ object MangaMapper {
         initialized = stateInitialized,
         notes = userNotes,
         memo = remoteMemo,
+        mediaType = mediaType,
+        ebookFormat = ebookFormat,
     )
 
     fun mapLibraryManga(
@@ -76,6 +80,8 @@ object MangaMapper {
         stateChapterFetchInterval: Long,
         stateCoverLastModified: Instant?,
         stateInitialized: Boolean,
+        mediaType: Long,
+        ebookFormat: String?,
         totalCount: Long,
         readCount: Double,
         latestUpload: Instant?,
@@ -106,6 +112,8 @@ object MangaMapper {
             stateChapterFetchInterval = stateChapterFetchInterval,
             stateCoverLastModified = stateCoverLastModified,
             stateInitialized = stateInitialized,
+            mediaType = mediaType,
+            ebookFormat = ebookFormat,
         ),
         categories = categories.split(",").map { it.toLong() },
         totalChapters = totalCount,
@@ -138,6 +146,8 @@ object MangaMapper {
         stateChapterFetchInterval: Long,
         stateCoverLastModified: Instant?,
         stateInitialized: Boolean,
+        mediaType: Long,
+        ebookFormat: String?,
         chapterCount: Long,
     ): MangaWithChapterCount = MangaWithChapterCount(
         manga = mapManga(
@@ -162,6 +172,8 @@ object MangaMapper {
             stateChapterFetchInterval = stateChapterFetchInterval,
             stateCoverLastModified = stateCoverLastModified,
             stateInitialized = stateInitialized,
+            mediaType = mediaType,
+            ebookFormat = ebookFormat,
         ),
         chapterCount = chapterCount,
     )

@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 
 /**
@@ -74,6 +75,19 @@ object ChangeRules {
                 val inIn = inLibrary(incoming.value)
                 if (inIn != inLibrary(held.value)) return inIn
             }
+            ChangeKind.EBOOK_PROGRESS -> {
+                val inRead = incoming.value.bool("read")
+                val heldRead = held.value.bool("read")
+                if (inRead != heldRead) return inRead
+                val inFrac = (incoming.value["locator"] as? JsonObject)?.double("fraction")
+                val heldFrac = (held.value["locator"] as? JsonObject)?.double("fraction")
+                if (inFrac != null && heldFrac != null && inFrac != heldFrac) {
+                    return inFrac > heldFrac
+                }
+                val inPage = incoming.value.long("lastPageRead") ?: 0L
+                val heldPage = held.value.long("lastPageRead") ?: 0L
+                if (inPage != heldPage) return inPage > heldPage
+            }
         }
         // So both sides settle on the same value
         return incoming.changeId > held.changeId
@@ -101,6 +115,8 @@ object ChangeRules {
     private fun JsonObject.bool(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull ?: false
 
     private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+
+    private fun JsonObject.double(key: String): Double? = (this[key] as? JsonPrimitive)?.doubleOrNull
 
     private fun JsonElement.asText(): String = if (this is JsonPrimitive && isString) content else toString()
 }

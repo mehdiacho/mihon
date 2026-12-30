@@ -700,11 +700,13 @@ class MainActivity : BaseActivity() {
                 // which Compose rejects as a duplicate key and crashes.
                 if (intent.scheme.equals(LanSyncLink.INVITE_SCHEME, ignoreCase = true)) {
                     val uri = intent.dataString
+                    val host = intent.data?.host
                     if (uri != null) {
-                        if (intent.data?.host.equals("migrate", ignoreCase = true)) {
-                            appGraph.deviceMigrator.pendingOutgoingInvite.value = uri
-                        } else {
-                            appGraph.lanSyncLinker.pendingInvite.value = uri
+                        when {
+                            LanSyncLink.isMigrateHost(host) ->
+                                appGraph.deviceMigrator.pendingOutgoingInvite.value = uri
+                            LanSyncLink.isLinkHost(host) ->
+                                appGraph.lanSyncLinker.pendingInvite.value = uri
                         }
                     }
                 }

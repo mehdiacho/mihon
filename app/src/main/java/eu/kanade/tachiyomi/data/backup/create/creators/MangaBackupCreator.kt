@@ -12,18 +12,24 @@ import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import logcat.LogPriority
 import mihon.core.common.extensions.toByteArray
 import mihon.core.common.extensions.toEpochMillisOrZero
 import mihon.data.remote.RemoteMirror
+import mihon.data.remote.remoteChapterFileNames
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.category.repository.CategoryRepository
 import tachiyomi.domain.chapter.repository.ChapterRepository
+import tachiyomi.domain.ebook.repository.EbookAnnotationRepository
+import tachiyomi.domain.ebook.repository.EbookBookmarkRepository
 import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.track.repository.TrackRepository
+import tachiyomi.source.local.isLocal
 
 @Inject
 class MangaBackupCreator(
@@ -32,6 +38,8 @@ class MangaBackupCreator(
     private val categoryRepository: CategoryRepository,
     private val historyRepository: HistoryRepository,
     private val trackRepository: TrackRepository,
+    private val ebookBookmarkRepository: EbookBookmarkRepository,
+    private val ebookAnnotationRepository: EbookAnnotationRepository,
     private val downloadProvider: DownloadProvider,
     private val remoteMirror: RemoteMirror,
     private val sourceManager: SourceManager,
@@ -71,6 +79,16 @@ class MangaBackupCreator(
         }
         val tracksByMangaId = if (options.tracking) trackRepository.getTracksByMangaIds(mangaIds) else emptyMap()
         val historyByMangaId = if (options.history) historyRepository.getHistoryByMangaIds(mangaIds) else emptyMap()
+        val bookmarksByMangaId = if (options.chapters) {
+            ebookBookmarkRepository.getByMangaIdsIncludingDeleted(mangaIds)
+        } else {
+            emptyMap()
+        }
+        val annotationsByMangaId = if (options.chapters) {
+            ebookAnnotationRepository.getByMangaIdsIncludingDeleted(mangaIds)
+        } else {
+            emptyMap()
+        }
 
         return mangas.map { manga ->
             val mangaObject = manga.toBackupManga()
@@ -79,7 +97,14 @@ class MangaBackupCreator(
             mangaObject.excludedScanlators = excludedScanlatorsByMangaId[manga.id].orEmpty()
 
             if (options.chapters) {
-                mangaObject.chapters = chapters.map { it.toBackupChapter() }
+                val bookmarksByChapter = bookmarksByMangaId[manga.id].orEmpty().groupBy { it.chapterId }
+                val annotationsByChapter = annotationsByMangaId[manga.id].orEmpty().groupBy { it.chapterId }
+                mangaObject.chapters = chapters.map { ch ->
+                    ch.toBackupChapter(
+                        bookmarks = bookmarksByChapter[ch.id].orEmpty(),
+                        annotations = annotationsByChapter[ch.id].orEmpty(),
+                    )
+                }
                     .also { if (it.isNotEmpty()) downloadState.mark(manga, it) }
             }
 
@@ -127,7 +152,11 @@ class MangaBackupCreator(
         suspend fun mark(manga: Manga, chapters: List<BackupChapter>) {
             val start = System.currentTimeMillis()
             val source = sourceManager.getOrStub(manga.source)
-            val sourceDirName = downloadProvider.getSourceDirName(source)
+            val sourceDirName = if (manga.isLocal() && manga.isEbook) {
+                RemoteMirror.LOCAL_SOURCE_DIR_NAME
+            } else {
+                downloadProvider.getSourceDirName(source)
+            }
             val mangaDirName = downloadProvider.getMangaDirName(manga.title)
 
             val onDisk = mangaDirsOf(sourceDirName)[mangaDirName]
@@ -140,8 +169,19 @@ class MangaBackupCreator(
                 chapters.forEach { chapter ->
                     val names = downloadProvider.getValidChapterDirNames(chapter.name, chapter.scanlator, chapter.url)
                     chapter.downloaded = names.any { it in onDisk }
-                    // Only archives are uploaded, so only an archive name can be on the server
-                    chapter.onServer = names.any { it.endsWith(".cbz") && it in onServer }
+                    if (manga.isLocal() && manga.isEbook) {
+                        val ebookNames = downloadProvider.remoteChapterFileNames(
+                            chapter.name,
+                            chapter.scanlator,
+                            chapter.url,
+                            isEbook = true,
+                            ebookFormat = manga.ebookFormat,
+                        )
+                        chapter.onServer = ebookNames.any { it in onServer }
+                    } else {
+                        // Only archives are uploaded, so only an archive name can be on the server
+                        chapter.onServer = names.any { it.endsWith(".cbz") && it in onServer }
+                    }
                 }
             }
             elapsedMs += System.currentTimeMillis() - start
@@ -161,8 +201,16 @@ class MangaBackupCreator(
     }
 }
 
-private fun Manga.toBackupManga() =
-    BackupManga(
+private fun Manga.toBackupManga(): BackupManga {
+    val mirroredMemo = if (isEbook) {
+        val map = memo.toMutableMap()
+        map["mediaType"] = JsonPrimitive("ebook")
+        ebookFormat?.let { map["ebookFormat"] = JsonPrimitive(it) }
+        JsonObject(map)
+    } else {
+        memo
+    }
+    return BackupManga(
         url = this.url,
         title = this.title,
         artist = this.artist,
@@ -180,6 +228,9 @@ private fun Manga.toBackupManga() =
         updateStrategy = this.updateStrategy,
         notes = this.notes,
         initialized = this.initialized,
-        memo = this.memo.toByteArray(),
+        memo = mirroredMemo.toByteArray(),
         nextUpdate = this.nextUpdate.toEpochMillisOrZero(),
+        mediaType = this.mediaType.toInt(),
+        ebookFormat = this.ebookFormat,
     )
+}

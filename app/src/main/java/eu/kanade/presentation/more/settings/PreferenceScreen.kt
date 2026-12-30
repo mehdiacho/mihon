@@ -10,11 +10,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.fastFilter
 import androidx.compose.ui.util.fastForEachIndexed
 import eu.kanade.presentation.more.settings.screen.SearchableSettings
 import eu.kanade.presentation.more.settings.widget.PreferenceGroupHeader
 import kotlinx.coroutines.delay
+import tachiyomi.presentation.core.components.OneUi9GroupedCard
+import tachiyomi.presentation.core.components.OneUi9InsetDivider
 import tachiyomi.presentation.core.components.ScrollbarLazyColumn
+import tachiyomi.presentation.core.theme.LocalIsOneUi9
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -30,9 +34,10 @@ fun PreferenceScreen(
 ) {
     val state = rememberLazyListState()
     val highlightKey = SearchableSettings.highlightKey
+    val isOneUi9 = LocalIsOneUi9.current
     if (highlightKey != null) {
         LaunchedEffect(Unit) {
-            val i = items.findHighlightedIndex(highlightKey)
+            val i = items.findHighlightedIndex(highlightKey, isOneUi9)
             if (i >= 0) {
                 delay(0.5.seconds)
                 state.animateScrollToItem(i)
@@ -60,11 +65,30 @@ fun PreferenceScreen(
                             )
                         }
                     }
-                    items(preference.preferenceItems) { item ->
-                        PreferenceItem(
-                            item = item,
-                            highlightKey = highlightKey,
-                        )
+                    if (isOneUi9) {
+                        val visibleItems = preference.preferenceItems.fastFilter { it.visible }
+                        if (visibleItems.isNotEmpty()) {
+                            item {
+                                OneUi9GroupedCard {
+                                    visibleItems.fastForEachIndexed { idx, item ->
+                                        if (idx > 0) {
+                                            OneUi9InsetDivider()
+                                        }
+                                        PreferenceItem(
+                                            item = item,
+                                            highlightKey = highlightKey,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        items(preference.preferenceItems) { item ->
+                            PreferenceItem(
+                                item = item,
+                                highlightKey = highlightKey,
+                            )
+                        }
                     }
                     item {
                         if (i < items.lastIndex) {
@@ -75,26 +99,62 @@ fun PreferenceScreen(
 
                 // Create Preference Item
                 is Preference.PreferenceItem<*, *> -> item {
-                    PreferenceItem(
-                        item = preference,
-                        highlightKey = highlightKey,
-                    )
+                    if (isOneUi9 && preference.visible) {
+                        OneUi9GroupedCard {
+                            PreferenceItem(
+                                item = preference,
+                                highlightKey = highlightKey,
+                            )
+                        }
+                    } else {
+                        PreferenceItem(
+                            item = preference,
+                            highlightKey = highlightKey,
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private fun List<Preference>.findHighlightedIndex(highlightKey: String): Int {
-    return flatMap {
-        if (it is Preference.PreferenceGroup) {
-            buildList<String?> {
-                add(it.title) // Header
-                addAll(it.preferenceItems.map { groupItem -> groupItem.title })
-                add(null) // Spacer
+private fun List<Preference>.findHighlightedIndex(
+    highlightKey: String,
+    isOneUi9: Boolean,
+): Int {
+    if (!isOneUi9) {
+        return flatMap {
+            if (it is Preference.PreferenceGroup) {
+                buildList<String?> {
+                    add(it.title) // Header
+                    addAll(it.preferenceItems.map { groupItem -> groupItem.title })
+                    add(null) // Spacer
+                }
+            } else {
+                listOf(it.title)
             }
-        } else {
-            listOf(it.title)
+        }.indexOfFirst { it == highlightKey }
+    }
+
+    var index = 0
+    for (pref in this) {
+        when (pref) {
+            is Preference.PreferenceGroup -> {
+                if (!pref.visible) continue
+                if (pref.title == highlightKey) return index
+                index++ // Header
+                val visibleItems = pref.preferenceItems.fastFilter { it.visible }
+                if (visibleItems.isNotEmpty()) {
+                    if (visibleItems.any { it.title == highlightKey }) return index
+                    index++ // Card
+                }
+                index++ // Spacer
+            }
+            is Preference.PreferenceItem<*, *> -> {
+                if (pref.title == highlightKey) return index
+                index++
+            }
         }
-    }.indexOfFirst { it == highlightKey }
+    }
+    return -1
 }

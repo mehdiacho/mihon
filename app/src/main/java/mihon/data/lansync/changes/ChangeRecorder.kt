@@ -28,6 +28,8 @@ import tachiyomi.data.manga.MangaRepositoryImpl
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.model.ChapterUpdate
+import tachiyomi.domain.ebook.model.EbookAnnotation
+import tachiyomi.domain.ebook.model.EbookBookmark
 import tachiyomi.domain.history.model.HistoryUpdate
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaUpdate
@@ -174,6 +176,85 @@ class ChangeRecorder(
         later { record(ChangeKind.CATEGORY_DELETE, nameTarget(name), JsonObject(emptyMap()), at) }
     }
 
+    fun ebookProgressUpdated(chapterId: Long, immediate: Boolean = false) {
+        if (!enabled) return
+        val at = now()
+        if (immediate) {
+            pendingEbookProgress.remove(chapterId)?.cancel()
+            later { ebookProgressEntry(chapterId, at) }
+        } else {
+            pendingEbookProgress.put(
+                chapterId,
+                scope.launch {
+                    delay(PROGRESS_QUIET_MS)
+                    pendingEbookProgress.remove(chapterId)
+                    guarded { ebookProgressEntry(chapterId, at) }
+                },
+            )?.cancel()
+        }
+    }
+
+    fun ebookBookmarkChanged(bookmark: EbookBookmark) {
+        if (!enabled) return
+        val at = bookmark.modifiedAt.toEpochMilliseconds()
+        later {
+            val chapter = chapters.getChapterById(bookmark.chapterId) ?: return@later
+            val manga = mangas.getMangaById(chapter.mangaId)
+            val target = buildJsonObject {
+                put("sourceId", manga.source.toString())
+                put("mangaUrl", manga.url)
+                put("chapterUrl", chapter.url)
+                put("locator", bookmark.locator)
+            }
+            val value = buildJsonObject {
+                put("label", bookmark.label)
+                put("excerpt", bookmark.excerpt)
+                put("modifiedAt", at)
+                bookmark.deletedAt?.let { put("deletedAt", it.toEpochMilliseconds()) }
+            }
+            record(ChangeKind.EBOOK_BOOKMARK, target, value, at)
+        }
+    }
+
+    fun ebookAnnotationChanged(annotation: EbookAnnotation) {
+        if (!enabled) return
+        val at = annotation.modifiedAt.toEpochMilliseconds()
+        later {
+            val chapter = chapters.getChapterById(annotation.chapterId) ?: return@later
+            val manga = mangas.getMangaById(chapter.mangaId)
+            val target = buildJsonObject {
+                put("sourceId", manga.source.toString())
+                put("mangaUrl", manga.url)
+                put("chapterUrl", chapter.url)
+                put("syncUuid", annotation.syncUuid)
+            }
+            val value = buildJsonObject {
+                put("locatorStart", annotation.locatorStart)
+                put("locatorEnd", annotation.locatorEnd)
+                put("selectedText", annotation.selectedText)
+                put("note", annotation.note)
+                put("color", annotation.color)
+                put("modifiedAt", at)
+                annotation.deletedAt?.let { put("deletedAt", it.toEpochMilliseconds()) }
+            }
+            record(ChangeKind.EBOOK_ANNOTATION, target, value, at)
+        }
+    }
+
+    private suspend fun ebookProgressEntry(chapterId: Long, at: Long) {
+        val chapter = chapters.getChapterById(chapterId) ?: return
+        val manga = mangas.getMangaById(chapter.mangaId)
+        val locator = chapter.memo["ebookLocator"] ?: JsonNull
+        val value = buildJsonObject {
+            put("locator", locator)
+            put("lastPageRead", chapter.lastPageRead)
+            put("read", chapter.read)
+        }
+        record(ChangeKind.EBOOK_PROGRESS, chapterTarget(manga, chapter), value, at)
+    }
+
+    private val pendingEbookProgress = ConcurrentHashMap<Long, Job>()
+
     // ---- Shared ----
 
     private suspend fun chapterEntry(chapterId: Long, kind: String, at: Long) {
@@ -252,6 +333,10 @@ class ChangeRecorder(
                         put("genres", JsonArray(manga.genre.orEmpty().map(::JsonPrimitive)))
                         put("status", manga.status)
                         put("thumbnailUrl", manga.thumbnailUrl?.let(::JsonPrimitive) ?: JsonNull)
+                        if (manga.isEbook) {
+                            put("mediaType", "ebook")
+                            manga.ebookFormat?.let { put("ebookFormat", it) }
+                        }
                     },
                 )
             }

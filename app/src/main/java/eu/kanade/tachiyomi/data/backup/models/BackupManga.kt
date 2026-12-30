@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.data.backup.models
 
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.protobuf.ProtoNumber
 import mihon.core.common.extensions.JsonObjectEmptyBytes
 import mihon.core.common.extensions.toInstantOrNull
@@ -49,8 +51,19 @@ class BackupManga(
     @ProtoNumber(111) var initialized: Boolean = false,
     @ProtoNumber(112) var memo: ByteArray = JsonObjectEmptyBytes,
     @ProtoNumber(113) var nextUpdate: Long = 0,
+    @ProtoNumber(902) var mediaType: Int = 0,
+    @ProtoNumber(903) var ebookFormat: String? = null,
 ) {
     fun getMangaImpl(): Manga {
+        val parsedMemo = this@BackupManga.memo.toJsonObject()
+        val memoMediaType = (parsedMemo["mediaType"] as? JsonPrimitive)?.contentOrNull
+        val memoFormat = (parsedMemo["ebookFormat"] as? JsonPrimitive)?.contentOrNull
+        val resolvedMediaType = when {
+            this@BackupManga.mediaType != 0 -> this@BackupManga.mediaType.toLong()
+            memoMediaType == "ebook" -> Manga.MEDIA_TYPE_EBOOK
+            else -> Manga.MEDIA_TYPE_MANGA
+        }
+        val resolvedFormat = this@BackupManga.ebookFormat ?: memoFormat
         return Manga.create().copy(
             url = this@BackupManga.url,
             title = this@BackupManga.title,
@@ -75,8 +88,10 @@ class BackupManga(
             updateStrategy = this@BackupManga.updateStrategy,
             notes = this@BackupManga.notes,
             initialized = this@BackupManga.initialized,
-            memo = this@BackupManga.memo.toJsonObject(),
+            memo = parsedMemo,
             nextUpdate = this@BackupManga.nextUpdate.toInstantOrNull(),
+            mediaType = resolvedMediaType,
+            ebookFormat = resolvedFormat,
         )
     }
 }

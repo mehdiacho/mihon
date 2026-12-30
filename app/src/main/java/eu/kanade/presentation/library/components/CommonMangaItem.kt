@@ -2,7 +2,9 @@ package eu.kanade.presentation.library.components
 
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -46,6 +49,7 @@ import mihon.icons.materialsymbols.roundedfilled.VisibilityOff
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.BadgeGroup
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.theme.LocalIsOneUi9
 import tachiyomi.presentation.core.util.selectedBackground
 import tachiyomi.domain.manga.model.MangaCover as MangaCoverModel
 
@@ -84,7 +88,10 @@ fun MangaCompactGridItem(
     blurCover: Boolean = false,
     coverBadgeStart: @Composable (RowScope.() -> Unit)? = null,
     coverBadgeEnd: @Composable (RowScope.() -> Unit)? = null,
+    progressPercent: Int? = null,
 ) {
+    val isOneUi9 = LocalIsOneUi9.current
+    val coverShape = if (isOneUi9) OneUi9CoverShape else MaterialTheme.shapes.extraSmall
     GridItemSelectable(
         isSelected = isSelected,
         onClick = onClick,
@@ -98,11 +105,13 @@ fun MangaCompactGridItem(
                         .alpha(if (isSelected) GRID_SELECTED_COVER_ALPHA else coverAlpha)
                         .privacyBlur(blurCover),
                     data = coverData,
+                    shape = coverShape,
                 )
                 if (blurCover) BlurredCoverMark(Modifier.align(Alignment.Center))
             },
             badgesStart = coverBadgeStart,
             badgesEnd = coverBadgeEnd,
+            progressPercent = progressPercent,
             content = {
                 if (title != null) {
                     CoverTextOverlay(
@@ -132,16 +141,23 @@ private fun BoxScope.CoverTextOverlay(
     title: String,
     onClickContinueReading: (() -> Unit)? = null,
 ) {
+    val isOneUi9 = LocalIsOneUi9.current
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp))
+            .clip(
+                if (isOneUi9) {
+                    RoundedCornerShape(bottomStart = 15.dp, bottomEnd = 15.dp)
+                } else {
+                    RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp)
+                },
+            )
             .background(
                 Brush.verticalGradient(
                     0f to Color.Transparent,
-                    1f to Color(0xAA000000),
+                    1f to if (isOneUi9) Color(0xCC000000) else Color(0xAA000000),
                 ),
             )
-            .fillMaxHeight(0.33f)
+            .fillMaxHeight(if (isOneUi9) 0.42f else 0.33f)
             .fillMaxWidth()
             .align(Alignment.BottomCenter),
     )
@@ -193,7 +209,11 @@ fun MangaComfortableGridItem(
     coverBadgeStart: (@Composable RowScope.() -> Unit)? = null,
     coverBadgeEnd: (@Composable RowScope.() -> Unit)? = null,
     onClickContinueReading: (() -> Unit)? = null,
+    subtitle: String? = null,
+    progressPercent: Int? = null,
 ) {
+    val isOneUi9 = LocalIsOneUi9.current
+    val coverShape = if (isOneUi9) OneUi9CoverShape else MaterialTheme.shapes.extraSmall
     GridItemSelectable(
         isSelected = isSelected,
         onClick = onClick,
@@ -208,11 +228,13 @@ fun MangaComfortableGridItem(
                             .alpha(if (isSelected) GRID_SELECTED_COVER_ALPHA else coverAlpha)
                             .privacyBlur(blurCover),
                         data = coverData,
+                        shape = coverShape,
                     )
                     if (blurCover) BlurredCoverMark(Modifier.align(Alignment.Center))
                 },
                 badgesStart = coverBadgeStart,
                 badgesEnd = coverBadgeEnd,
+                progressPercent = progressPercent,
                 content = {
                     if (onClickContinueReading != null) {
                         ContinueReadingButton(
@@ -227,12 +249,30 @@ fun MangaComfortableGridItem(
                 },
             )
             GridItemTitle(
-                modifier = Modifier.padding(4.dp),
+                modifier = Modifier.padding(
+                    start = 4.dp,
+                    end = 4.dp,
+                    top = 4.dp,
+                    bottom = if (subtitle != null) 1.dp else 4.dp,
+                ),
                 title = title,
                 style = MaterialTheme.typography.titleSmall,
-                minLines = 2,
+                minLines = if (subtitle != null) 1 else 2,
                 maxLines = titleMaxLines,
             )
+            if (subtitle != null) {
+                Text(
+                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -246,31 +286,88 @@ private fun MangaGridCover(
     cover: @Composable BoxScope.() -> Unit = {},
     badgesStart: (@Composable RowScope.() -> Unit)? = null,
     badgesEnd: (@Composable RowScope.() -> Unit)? = null,
+    progressPercent: Int? = null,
     content: @Composable (BoxScope.() -> Unit)? = null,
 ) {
+    val isOneUi9 = LocalIsOneUi9.current
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(MangaCover.Book.ratio),
+            .aspectRatio(MangaCover.Book.ratio)
+            .then(
+                if (isOneUi9) {
+                    Modifier
+                        .clip(OneUi9CoverShape)
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                            shape = OneUi9CoverShape,
+                        )
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         cover()
         content?.invoke(this)
-        if (badgesStart != null) {
-            BadgeGroup(
+        if (progressPercent != null && progressPercent > 0) {
+            val fraction = (progressPercent.coerceIn(0, 100) / 100f)
+            Box(
                 modifier = Modifier
-                    .padding(4.dp)
-                    .align(Alignment.TopStart),
-                content = badgesStart,
-            )
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.28f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
+        }
+        if (badgesStart != null) {
+            if (isOneUi9) {
+                Row(
+                    modifier = Modifier
+                        .padding(6.dp)
+                        .align(Alignment.TopStart),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = badgesStart,
+                )
+            } else {
+                BadgeGroup(
+                    modifier = Modifier
+                        .padding(4.dp)
+                        .align(Alignment.TopStart),
+                    content = badgesStart,
+                )
+            }
         }
 
         if (badgesEnd != null) {
-            BadgeGroup(
-                modifier = Modifier
-                    .padding(4.dp)
-                    .align(Alignment.TopEnd),
-                content = badgesEnd,
-            )
+            if (isOneUi9) {
+                Row(
+                    modifier = Modifier
+                        .padding(6.dp)
+                        .align(Alignment.TopEnd),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = badgesEnd,
+                )
+            } else {
+                BadgeGroup(
+                    modifier = Modifier
+                        .padding(4.dp)
+                        .align(Alignment.TopEnd),
+                    content = badgesEnd,
+                )
+            }
         }
     }
 }
@@ -308,7 +405,7 @@ private fun GridItemSelectable(
 ) {
     Box(
         modifier = modifier
-            .clip(MaterialTheme.shapes.small)
+            .clip(if (LocalIsOneUi9.current) OneUi9SelectableShape else MaterialTheme.shapes.small)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -416,11 +513,13 @@ private fun ContinueReadingButton(
 }
 
 private val PrivacyBlurRadius = 20.dp
+private val OneUi9CoverShape = RoundedCornerShape(15.dp)
+private val OneUi9SelectableShape = RoundedCornerShape(17.dp)
 
 /**
  * Hides a cover for privacy. Real blur needs Android 12; older versions get an opaque scrim.
  */
-private fun Modifier.privacyBlur(enabled: Boolean): Modifier = when {
+internal fun Modifier.privacyBlur(enabled: Boolean): Modifier = when {
     !enabled -> this
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
         this
@@ -436,7 +535,7 @@ private fun Modifier.privacyBlur(enabled: Boolean): Modifier = when {
 }
 
 @Composable
-private fun BlurredCoverMark(modifier: Modifier = Modifier) {
+internal fun BlurredCoverMark(modifier: Modifier = Modifier) {
     Icon(
         imageVector = MaterialSymbols.RoundedFilled.VisibilityOff,
         contentDescription = stringResource(MR.strings.cover_blurred),

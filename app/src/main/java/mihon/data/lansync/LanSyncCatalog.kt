@@ -23,8 +23,11 @@ import tachiyomi.domain.chapter.repository.ChapterRepository
 import tachiyomi.domain.manga.interactor.GetFavorites
 import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.domain.storage.service.StorageManager
+import tachiyomi.source.local.LocalSource
 import java.io.File
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -46,6 +49,7 @@ class LanSyncCatalog(
     private val chapterRepository: ChapterRepository,
     private val sourceManager: SourceManager,
     private val downloadProvider: DownloadProvider,
+    private val storageManager: StorageManager,
     private val backupCreatorFactory: BackupCreator.Factory,
 ) {
 
@@ -67,8 +71,10 @@ class LanSyncCatalog(
     private var backupBuiltAt = 0L
     private var fullBackupFile: File? = null
     private var fullBackupBuiltAt = 0L
+
     @Volatile
     private var cachedExtensions: Map<String, Pair<ExtensionApkInfo, File>>? = null
+
     @Volatile
     private var cachedExtensionsAt = 0L
 
@@ -233,6 +239,55 @@ class LanSyncCatalog(
         zip.finish()
     }
 
+    /** Writes an inclusive byte slice `[start, endInclusive]` from a non-packed file. */
+    fun writeRange(
+        source: UniFile,
+        out: OutputStream,
+        start: Long,
+        endInclusive: Long,
+    ) {
+        var remaining = (endInclusive - start + 1L).coerceAtLeast(0L)
+        if (remaining == 0L) return
+        if (source.uri.scheme == "file" && !source.uri.path.isNullOrEmpty()) {
+            val f = File(source.uri.path!!)
+            if (f.isFile) {
+                RandomAccessFile(f, "r").use { raf ->
+                    raf.seek(start)
+                    val buf = ByteArray(16 * 1024)
+                    while (remaining > 0L) {
+                        val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                        val n = raf.read(buf, 0, toRead)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        remaining -= n
+                    }
+                }
+                return
+            }
+        }
+        source.openInputStream().use { input ->
+            var toSkip = start
+            val skipBuf = ByteArray(8 * 1024)
+            while (toSkip > 0L) {
+                val skipped = input.skip(toSkip)
+                if (skipped > 0L) {
+                    toSkip -= skipped
+                } else {
+                    val n = input.read(skipBuf, 0, minOf(skipBuf.size.toLong(), toSkip).toInt())
+                    if (n < 0) return
+                    toSkip -= n
+                }
+            }
+            val buf = ByteArray(16 * 1024)
+            while (remaining > 0L) {
+                val n = input.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                if (n < 0) break
+                out.write(buf, 0, n)
+                remaining -= n
+            }
+        }
+    }
+
     /**
      * A backup at most [BACKUP_MAX_AGE_MS] old. A puller asks for the manifest and then the backup,
      * and building one takes long enough that doing it twice in a row would be noticed.
@@ -258,8 +313,8 @@ class LanSyncCatalog(
         val mangaDirsBySource = HashMap<String, Map<String, UniFile>>()
         val result = LinkedHashMap<String, Entry>()
 
-        val mangas = getFavorites.await() + mangaRepository.getReadMangaNotInLibrary()
-        for (manga in mangas.distinctBy { it.id }) {
+        val mangas = (getFavorites.await() + mangaRepository.getReadMangaNotInLibrary()).distinctBy { it.id }
+        for (manga in mangas) {
             val sourceDirName = downloadProvider.getSourceDirName(sourceManager.getOrStub(manga.source))
             val mangaDirs = mangaDirsBySource.getOrPut(sourceDirName) {
                 sourceDirs[sourceDirName]?.listFiles()
@@ -295,10 +350,67 @@ class LanSyncCatalog(
                 )
             }
         }
+        scanLocalFiles(mangas, result)
         logcat(LogPriority.INFO) {
             "LAN sync manifest: ${result.size} chapters in ${System.currentTimeMillis() - start} ms"
         }
         return result
+    }
+
+    private suspend fun scanLocalFiles(
+        mangas: List<tachiyomi.domain.manga.model.Manga>,
+        result: LinkedHashMap<String, Entry>,
+    ) {
+        val localRoot = storageManager.getLocalSourceDirectory() ?: return
+        val localChildren = describeChildren(localRoot)
+        if (localChildren.isEmpty()) return
+
+        for (manga in mangas) {
+            if (manga.source != LocalSource.ID) continue
+            val topEntry = localChildren[manga.url] ?: continue
+            val chapters = chapterRepository.getChapterByMangaId(manga.id)
+            if (!topEntry.isDirectory) {
+                val path = "${LanSyncProtocol.LOCAL_ROOT}${topEntry.name}"
+                if (!LanSyncProtocol.isSafePath(path)) continue
+                val chapterUrl = chapters.firstOrNull()?.url ?: manga.url
+                result[path] = Entry(
+                    LanSyncProtocol.ManifestFile(
+                        path = path,
+                        size = topEntry.size,
+                        lastModified = topEntry.lastModified,
+                        kind = "local",
+                        sourceId = LocalSource.ID.toString(),
+                        mangaUrl = manga.url,
+                        chapterUrl = chapterUrl,
+                        packed = false,
+                    ),
+                    topEntry.file,
+                )
+            } else {
+                val subChildren = describeChildren(topEntry.file)
+                if (subChildren.isEmpty()) continue
+                for (chapter in chapters) {
+                    val leaf = chapter.url.substringAfterLast('/')
+                    val child = subChildren[leaf] ?: subChildren[chapter.url] ?: continue
+                    val path = "${LanSyncProtocol.LOCAL_ROOT}${topEntry.name}/" +
+                        if (child.isDirectory) "${child.name}.cbz" else child.name
+                    if (!LanSyncProtocol.isSafePath(path)) continue
+                    result[path] = Entry(
+                        LanSyncProtocol.ManifestFile(
+                            path = path,
+                            size = if (child.isDirectory) 0 else child.size,
+                            lastModified = child.lastModified,
+                            kind = "local",
+                            sourceId = LocalSource.ID.toString(),
+                            mangaUrl = manga.url,
+                            chapterUrl = chapter.url,
+                            packed = child.isDirectory,
+                        ),
+                        child.file,
+                    )
+                }
+            }
+        }
     }
 
     private class Child(

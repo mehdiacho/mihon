@@ -38,12 +38,17 @@ class LanSyncProtocolTest {
     }
 
     @Test
-    fun `only plain paths under downloads are servable`() {
+    fun `only plain paths under downloads or local are servable`() {
         assertTrue(LanSyncProtocol.isSafePath("downloads/Src (EN)/Title/Ch 1.cbz"))
+        assertTrue(LanSyncProtocol.isSafePath("local/Book.epub"))
+        assertTrue(LanSyncProtocol.isSafePath("local/Series/Vol 1.pdf"))
 
         listOf(
             "",
             "/etc/passwd",
+            "local/",
+            "local/../secret",
+            "local/./Book.epub",
             "downloads/../shared_prefs/x.xml",
             "downloads/Src/./Title/a.cbz",
             "downloads/Src//a.cbz",
@@ -53,6 +58,29 @@ class LanSyncProtocolTest {
             "databases/tachiyomi.db",
             "downloads/a\u0000.cbz",
         ).forEach { assertFalse(LanSyncProtocol.isSafePath(it), it) }
+    }
+
+    @Test
+    fun `parses byte ranges and rejects unsatisfiable ones`() {
+        assertEquals(LanSyncProtocol.ByteRange.None, LanSyncProtocol.parseByteRange(null, 100L))
+        assertEquals(LanSyncProtocol.ByteRange.Slice(0L, 9L), LanSyncProtocol.parseByteRange("bytes=0-9", 100L))
+        assertEquals(LanSyncProtocol.ByteRange.Slice(90L, 99L), LanSyncProtocol.parseByteRange("bytes=90-", 100L))
+        assertEquals(LanSyncProtocol.ByteRange.Slice(96L, 99L), LanSyncProtocol.parseByteRange("bytes=-4", 100L))
+        assertEquals(LanSyncProtocol.ByteRange.Slice(0L, 99L), LanSyncProtocol.parseByteRange("bytes=0-500", 100L))
+        assertEquals(LanSyncProtocol.ByteRange.Unsatisfiable, LanSyncProtocol.parseByteRange("bytes=100-", 100L))
+        assertEquals(LanSyncProtocol.ByteRange.Unsatisfiable, LanSyncProtocol.parseByteRange("bytes=5-2", 100L))
+        assertEquals(LanSyncProtocol.ByteRange.Unsatisfiable, LanSyncProtocol.parseByteRange("bytes=0-1,2-3", 100L))
+        assertEquals(LanSyncProtocol.ByteRange.Unsatisfiable, LanSyncProtocol.parseByteRange("bytes=0-1", 0L))
+    }
+
+    @Test
+    fun `contentTypeFor resolves ebook and comic mime types`() {
+        assertEquals("application/epub+zip", LanSyncProtocol.contentTypeFor("local/Book.epub"))
+        assertEquals("application/pdf", LanSyncProtocol.contentTypeFor("local/Book.pdf"))
+        assertEquals("application/x-fictionbook+xml", LanSyncProtocol.contentTypeFor("local/Book.fb2.zip"))
+        assertEquals("application/x-mobipocket-ebook", LanSyncProtocol.contentTypeFor("local/Book.azw3"))
+        assertEquals("text/plain; charset=utf-8", LanSyncProtocol.contentTypeFor("local/Book.txt"))
+        assertEquals("application/vnd.comicbook+zip", LanSyncProtocol.contentTypeFor("downloads/S/M/C.cbz"))
     }
 
     @Test

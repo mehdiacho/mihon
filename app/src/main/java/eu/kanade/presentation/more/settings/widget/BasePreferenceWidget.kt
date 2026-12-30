@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -33,6 +34,8 @@ import androidx.compose.ui.unit.sp
 import eu.kanade.presentation.more.settings.LocalPreferenceHighlighted
 import eu.kanade.presentation.more.settings.LocalPreferenceMinHeight
 import kotlinx.coroutines.delay
+import tachiyomi.presentation.core.components.OneUi9IconBadge
+import tachiyomi.presentation.core.theme.LocalIsOneUi9
 import kotlin.time.Duration.Companion.seconds
 
 @Composable
@@ -48,6 +51,7 @@ internal fun BasePreferenceWidget(
     val contentAlpha = if (enabled) 1f else DisabledAlpha
     val highlighted = LocalPreferenceHighlighted.current
     val minHeight = LocalPreferenceMinHeight.current
+    val isOneUi9 = LocalIsOneUi9.current
     Row(
         modifier = modifier
             .highlightBackground(highlighted)
@@ -57,12 +61,26 @@ internal fun BasePreferenceWidget(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Box(
-                modifier = Modifier
-                    .padding(start = PrefsHorizontalPadding, end = 8.dp)
-                    .alpha(contentAlpha),
-                content = { icon() },
-            )
+            if (isOneUi9) {
+                OneUi9IconBadge(
+                    modifier = Modifier
+                        .padding(start = PrefsHorizontalPadding, end = 4.dp)
+                        .alpha(contentAlpha),
+                ) {
+                    Box(
+                        modifier = Modifier.size(20.dp),
+                        contentAlignment = Alignment.Center,
+                        content = { icon() },
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .padding(start = PrefsHorizontalPadding, end = 8.dp)
+                        .alpha(contentAlpha),
+                    content = { icon() },
+                )
+            }
         }
         Column(
             modifier = Modifier
@@ -76,7 +94,11 @@ internal fun BasePreferenceWidget(
                     text = title,
                     overflow = TextOverflow.Ellipsis,
                     maxLines = 2,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = if (isOneUi9) {
+                        MaterialTheme.typography.titleMedium
+                    } else {
+                        MaterialTheme.typography.titleLarge
+                    },
                     fontSize = TitleFontSize,
                 )
             }

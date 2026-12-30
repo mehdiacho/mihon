@@ -1,0 +1,84 @@
+import kotlin.time.Instant;
+
+CREATE TABLE ebook_bookmark(
+    id INTEGER NOT NULL PRIMARY KEY,
+    manga_id INTEGER NOT NULL,
+    chapter_id INTEGER NOT NULL,
+    locator TEXT NOT NULL,
+    label TEXT NOT NULL,
+    excerpt TEXT NOT NULL DEFAULT '',
+    created_at INTEGER AS Instant NOT NULL,
+    modified_at INTEGER AS Instant NOT NULL,
+    deleted_at INTEGER AS Instant,
+    UNIQUE(chapter_id, locator),
+    FOREIGN KEY(manga_id) REFERENCES manga (id)
+    ON DELETE CASCADE,
+    FOREIGN KEY(chapter_id) REFERENCES chapter (id)
+    ON DELETE CASCADE
+);
+
+CREATE INDEX ebook_bookmark_manga_id_index ON ebook_bookmark(manga_id);
+
+getByMangaId:
+SELECT
+    id, manga_id, chapter_id, locator, label, excerpt, created_at, modified_at, deleted_at
+FROM ebook_bookmark
+WHERE manga_id = :mangaId
+AND deleted_at IS NULL
+ORDER BY created_at ASC;
+
+getByChapterId:
+SELECT
+    id, manga_id, chapter_id, locator, label, excerpt, created_at, modified_at, deleted_at
+FROM ebook_bookmark
+WHERE chapter_id = :chapterId
+AND deleted_at IS NULL
+ORDER BY created_at ASC;
+
+getByMangaIdsIncludingDeleted:
+SELECT
+    id, manga_id, chapter_id, locator, label, excerpt, created_at, modified_at, deleted_at
+FROM ebook_bookmark
+WHERE manga_id IN :mangaIds
+ORDER BY manga_id, chapter_id, created_at ASC;
+
+getByChapterAndLocator:
+SELECT
+    id, manga_id, chapter_id, locator, label, excerpt, created_at, modified_at, deleted_at
+FROM ebook_bookmark
+WHERE chapter_id = :chapterId
+AND locator = :locator;
+
+upsert {
+    INSERT INTO ebook_bookmark(
+        manga_id, chapter_id, locator, label, excerpt, created_at, modified_at, deleted_at
+    )
+    VALUES (
+        :mangaId, :chapterId, :locator, :label, :excerpt, :createdAt, :modifiedAt, :deletedAt
+    )
+    ON CONFLICT(chapter_id, locator) DO UPDATE SET
+        label = CASE WHEN excluded.modified_at >= ebook_bookmark.modified_at THEN excluded.label ELSE ebook_bookmark.label END,
+        excerpt = CASE WHEN excluded.modified_at >= ebook_bookmark.modified_at THEN excluded.excerpt ELSE ebook_bookmark.excerpt END,
+        modified_at = CASE WHEN excluded.modified_at >= ebook_bookmark.modified_at THEN excluded.modified_at ELSE ebook_bookmark.modified_at END,
+        deleted_at = CASE WHEN excluded.modified_at >= ebook_bookmark.modified_at THEN excluded.deleted_at ELSE ebook_bookmark.deleted_at END;
+
+    SELECT
+        id, manga_id, chapter_id, locator, label, excerpt, created_at, modified_at, deleted_at
+    FROM ebook_bookmark
+    WHERE chapter_id = :chapterId
+    AND locator = :locator;
+}
+
+softDelete {
+    UPDATE ebook_bookmark
+    SET deleted_at = :deletedAt,
+        modified_at = :deletedAt
+    WHERE chapter_id = :chapterId
+    AND locator = :locator;
+
+    SELECT
+        id, manga_id, chapter_id, locator, label, excerpt, created_at, modified_at, deleted_at
+    FROM ebook_bookmark
+    WHERE chapter_id = :chapterId
+    AND locator = :locator;
+}

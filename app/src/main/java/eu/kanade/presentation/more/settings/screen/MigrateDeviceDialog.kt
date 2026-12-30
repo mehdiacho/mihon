@@ -1,13 +1,20 @@
 package eu.kanade.presentation.more.settings.screen
 
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,12 +64,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import eu.kanade.tachiyomi.BuildConfig
+import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mihon.app.di.appGraph
 import mihon.data.lansync.DeviceMigrator
 import mihon.data.lansync.LanSyncLink
+import mihon.data.lansync.LanSyncMigrationService
 import mihon.data.lansync.LanSyncProtocol
 import mihon.data.lansync.LanSyncServer
 import mihon.data.lansync.QrCodeMatrix
@@ -73,6 +86,36 @@ import kotlin.math.roundToInt
 private val SmartSwitchCardShape = RoundedCornerShape(24.dp)
 private val SmartSwitchHeroShape = RoundedCornerShape(28.dp)
 private val SmartSwitchEmerald = Color(0xFF34D399)
+
+private data class SiblingVariant(
+    val packageName: String,
+    val label: String,
+    val migrateHost: String,
+)
+
+private val KNOWN_SIBLING_VARIANTS = listOf(
+    SiblingVariant("app.mihon.custom", "Mihon Custom", "migrate-custom"),
+    SiblingVariant("app.mihon.temp", "Mihon Temp", "migrate-temp"),
+    SiblingVariant("app.mihon.customdev", "Mihon Custom Dev", "migrate-customdev"),
+    SiblingVariant("app.mihon", "Mihon", "migrate"),
+    SiblingVariant("app.mihon.debug", "Mihon Preview", "migrate-debug"),
+)
+
+private fun detectInstalledSiblings(context: Context): List<SiblingVariant> {
+    val pm = context.packageManager
+    val selfPkg = context.packageName
+    return KNOWN_SIBLING_VARIANTS.filter { sibling ->
+        if (sibling.packageName == selfPkg) return@filter false
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(sibling.packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(sibling.packageName, 0)
+            }
+        }.isSuccess
+    }
+}
 
 @Composable
 private fun SmartSwitchFullScreenDialog(
@@ -273,7 +316,8 @@ fun ShowTransferQrDialog(onDismissRequest: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Or even easier: tap \"Migrate from an existing device\" on your new phone and scan its QR code with this phone's Camera app.",
+                text = "Or even easier: tap \"Migrate from an existing device\" on your new phone " +
+                    "and scan its QR code with this phone's Camera app.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -330,21 +374,30 @@ fun SendMigrationOfferDialog(
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(inviteUri) {
-        val normalized = inviteUri.replaceFirst("tachimana://migrate", "tachimana://link", ignoreCase = true)
-        val invite = LanSyncLink.parseInvite(normalized)
+        val invite = LanSyncLink.parseMigrateInvite(inviteUri)
         if (invite == null || invite.code.isNullOrBlank()) {
             error = "Invalid transfer QR code"
             return@LaunchedEffect
         }
+        val isLoopbackInvite = invite.host == "127.0.0.1" ||
+            invite.host == "::1" ||
+            invite.host.equals("localhost", ignoreCase = true)
         val sent = withContext(Dispatchers.IO) {
             if (!prefs.enabled.get()) prefs.enabled.set(true)
             server.start()
             val running = server.state.value as? LanSyncServer.State.Running
-            val myHost = running?.addresses?.firstOrNull()
+            val myHost = if (isLoopbackInvite) {
+                "127.0.0.1"
+            } else {
+                running?.addresses?.firstOrNull()
+            }
             val myCode = prefs.currentPairCode()
             if (running == null || myHost == null) {
                 Result.failure(IllegalStateException("Connect this phone to the same Wi-Fi network as your new phone."))
             } else {
+                withContext(Dispatchers.Main) {
+                    LanSyncMigrationService.start(context)
+                }
                 migrator.sendOfferToNewPhone(
                     newPhoneHost = invite.host,
                     newPhonePort = invite.port,
@@ -362,6 +415,7 @@ fun SendMigrationOfferDialog(
             connected = true
             status = "Connected! Confirm the transfer on your new phone and keep this screen open until it finishes."
         }.onFailure { err ->
+            LanSyncMigrationService.stop(context)
             error = err.message ?: "Could not reach your new phone on Wi-Fi"
         }
     }
@@ -432,7 +486,12 @@ fun SendMigrationOfferDialog(
             }
             Spacer(modifier = Modifier.weight(1f))
             Button(
-                onClick = onDismissRequest,
+                onClick = {
+                    if (!connected) {
+                        LanSyncMigrationService.stop(context)
+                    }
+                    onDismissRequest()
+                },
                 shape = CircleShape,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -476,6 +535,15 @@ fun MigrateDeviceDialog(
     var manualMode by rememberSaveable { mutableStateOf(false) }
     var manualAddress by rememberSaveable { mutableStateOf("") }
     var manualCode by rememberSaveable { mutableStateOf("") }
+    var selectedSourceKey by rememberSaveable { mutableStateOf("this") }
+    val selectedMigrateHost = when (selectedSourceKey) {
+        "custom" -> "migrate-custom"
+        "temp" -> "migrate-temp"
+        "standard" -> "migrate"
+        else -> BuildConfig.TACHIMANA_MIGRATE_HOST
+    }
+    val installedSiblings = remember(context) { detectInstalledSiblings(context) }
+    val scope = rememberCoroutineScope()
 
     // Start local receiver on IO thread so the old phone can hand off immediately after scanning
     LaunchedEffect(Unit) {
@@ -487,7 +555,7 @@ fun MigrateDeviceDialog(
 
     val running = serverState as? LanSyncServer.State.Running
     val primaryHost = running?.addresses?.firstOrNull()
-    val migrateQrUri = remember(primaryHost, running?.port, code) {
+    val migrateQrUri = remember(primaryHost, running?.port, code, selectedMigrateHost) {
         if (primaryHost != null && running != null && code.length == 6) {
             LanSyncLink.Invite(
                 host = primaryHost,
@@ -496,7 +564,7 @@ fun MigrateDeviceDialog(
                 profileId = null,
                 profileName = null,
                 code = code,
-            ).toUri().replaceFirst("tachimana://link", "tachimana://migrate")
+            ).toMigrateUri(selectedMigrateHost)
         } else {
             null
         }
@@ -626,7 +694,8 @@ fun MigrateDeviceDialog(
                                     DeviceMigrator.SyncModeChoice.BOTH_WAYS -> "Devices stay in sync both ways"
                                     DeviceMigrator.SyncModeChoice.OLD_LEADS -> "${s.peerName} leads, this phone follows"
                                     DeviceMigrator.SyncModeChoice.NEW_LEADS -> "This phone leads, ${s.peerName} follows"
-                                    DeviceMigrator.SyncModeChoice.ONE_TIME_UNLINK -> "One-time transfer (devices unlinked)"
+                                    DeviceMigrator.SyncModeChoice.ONE_TIME_UNLINK ->
+                                        "One-time transfer (devices unlinked)"
                                 },
                             )
                         }
@@ -725,7 +794,8 @@ fun MigrateDeviceDialog(
                                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
                             )
                             Text(
-                                text = "Your library, reading progress, categories, extension stores & settings transfer automatically.",
+                                text = "Your library, reading progress, categories, extension stores & " +
+                                    "settings transfer automatically.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -853,7 +923,7 @@ fun MigrateDeviceDialog(
                     }
                 }
             } else if (!manualMode) {
-                // Step 1 (Smart Switch): Full-screen QR code on the new phone!
+                // Step 1 (Smart Switch): Full-screen QR code + same-device transfer on the new phone!
                 SmartSwitchFullScreenDialog(
                     dismissable = true,
                     onDismissRequest = onDismissRequest,
@@ -862,61 +932,155 @@ fun MigrateDeviceDialog(
                         modifier = Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Spacer(modifier = Modifier.height(24.dp))
-                        Text(
-                            text = "Bring your library over",
-                            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold),
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Open the Camera app on your old phone and scan this QR code.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(modifier = Modifier.weight(1f))
-                        if (qrMatrix != null) {
-                            QrCodeCard(qrMatrix)
-                            Spacer(modifier = Modifier.height(22.dp))
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                border = BorderStroke(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                                ),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                text = "Bring your library over",
+                                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold),
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Open the Camera app on your old phone and scan this QR code.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+
+                            if (installedSiblings.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(16.dp))
+                                SmartSwitchGroupedCard {
+                                    installedSiblings.forEachIndexed { idx, sibling ->
+                                        if (idx > 0) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    scope.launch {
+                                                        val bound = withContext(Dispatchers.IO) {
+                                                            if (!prefs.enabled.get()) prefs.enabled.set(true)
+                                                            server.start()
+                                                            val r = server.state.value as? LanSyncServer.State.Running
+                                                            val c = prefs.currentPairCode()
+                                                            if (r != null && c.length == 6) r to c else null
+                                                        }
+                                                        if (bound == null) {
+                                                            context.toast("Could not start local transfer server")
+                                                            return@launch
+                                                        }
+                                                        val (boundRunning, pairCode) = bound
+                                                        val uri = LanSyncLink.Invite(
+                                                            host = "127.0.0.1",
+                                                            port = boundRunning.port,
+                                                            deviceId = null,
+                                                            profileId = null,
+                                                            profileName = null,
+                                                            code = pairCode,
+                                                        ).toMigrateUri(sibling.migrateHost)
+                                                        val launchIntent = Intent(Intent.ACTION_VIEW, uri.toUri())
+                                                            .setPackage(sibling.packageName)
+                                                        runCatching { context.startActivity(launchIntent) }
+                                                            .onFailure {
+                                                                context.toast("Could not open ${sibling.label}")
+                                                            }
+                                                    }
+                                                }
+                                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(end = 12.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Transfer from ${sibling.label} on this phone",
+                                                    style = MaterialTheme.typography.titleSmall.copy(
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    ),
+                                                )
+                                                Text(
+                                                    text = "1-tap same-device transfer (works offline)",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                            ) {
+                                                Text(
+                                                    text = "Open",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(16.dp))
+                            if (qrMatrix != null) {
+                                SourceAppSelectorRow(
+                                    selectedKey = selectedSourceKey,
+                                    onSelect = { selectedSourceKey = it },
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                QrCodeCard(qrMatrix)
+                                Spacer(modifier = Modifier.height(18.dp))
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                    ),
                                 ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        Text(
+                                            text = "Waiting for your old phone…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            } else {
+                                SmartSwitchGroupedCard {
                                     Text(
-                                        text = "Waiting for your old phone…",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = "Connect this phone to the same Wi-Fi network as your old phone…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        textAlign = TextAlign.Center,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(24.dp),
                                     )
                                 }
                             }
-                        } else {
-                            SmartSwitchGroupedCard {
-                                Text(
-                                    text = "Connect this phone to the same Wi-Fi network as your old phone…",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textAlign = TextAlign.Center,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(24.dp),
-                                )
-                            }
+                            Spacer(modifier = Modifier.height(12.dp))
                         }
-                        Spacer(modifier = Modifier.weight(1f))
                         TextButton(onClick = { manualMode = true }) {
                             Text("Manual setup")
                         }
@@ -986,11 +1150,11 @@ fun MigrateDeviceDialog(
                             Text("Back to QR code")
                         }
                         Spacer(modifier = Modifier.weight(1f))
-                        val target = LanSyncLink.parseInvite(manualAddress)
+                        val target = LanSyncLink.parseMigrateInvite(manualAddress)
                         Button(
                             enabled = target != null && manualCode.length == 6,
                             onClick = {
-                                val t = LanSyncLink.parseInvite(manualAddress) ?: return@Button
+                                val t = LanSyncLink.parseMigrateInvite(manualAddress) ?: return@Button
                                 migrator.startMigration(
                                     host = t.host,
                                     port = t.port,
@@ -1020,6 +1184,73 @@ fun MigrateDeviceDialog(
                             Text(stringResource(MR.strings.action_cancel))
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SourceAppSelectorRow(
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+) {
+    val options = remember {
+        listOf(
+            "this" to "This variant",
+            "custom" to "Custom",
+            "temp" to "Temp",
+            "standard" to "Standard",
+        )
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Source app",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            options.forEach { (key, label) ->
+                val selected = selectedKey == key
+                Surface(
+                    shape = CircleShape,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    },
+                    contentColor = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        },
+                    ),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { onSelect(key) },
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
                 }
             }
         }

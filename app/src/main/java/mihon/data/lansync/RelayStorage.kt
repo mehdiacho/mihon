@@ -174,7 +174,9 @@ class RelayCarrier(private val storage: RemoteStorage) {
     ): Result<Long> = runCatching {
         require(linkKey.isNotEmpty()) { "relay linkKey must not be empty" }
         require(profileId.isNotEmpty() && !profileId.contains('/') && !profileId.contains('\\')) { "invalid profileId" }
-        require(myDeviceId.isNotEmpty() && !myDeviceId.contains('/') && !myDeviceId.contains('\\')) { "invalid deviceId" }
+        require(myDeviceId.isNotEmpty() && !myDeviceId.contains('/') && !myDeviceId.contains('\\')) {
+            "invalid deviceId"
+        }
         if (entries.isEmpty()) return@runCatching afterSeq
         val fromSeq = entries.minOf { it.seq }
         val toSeq = entries.maxOf { it.seq }
@@ -206,7 +208,9 @@ class RelayCarrier(private val storage: RemoteStorage) {
     ): Result<RelayPullResult> = runCatching {
         require(linkKey.isNotEmpty()) { "relay linkKey must not be empty" }
         require(profileId.isNotEmpty() && !profileId.contains('/') && !profileId.contains('\\')) { "invalid profileId" }
-        require(peerDeviceId.isNotEmpty() && !peerDeviceId.contains('/') && !peerDeviceId.contains('\\')) { "invalid peerDeviceId" }
+        require(peerDeviceId.isNotEmpty() && !peerDeviceId.contains('/') && !peerDeviceId.contains('\\')) {
+            "invalid peerDeviceId"
+        }
         val dirSegs = RelayCrypto.peerDirSegments(profileId, peerDeviceId)
         val listing = storage.list(dirSegs) ?: throw IOException("Could not list relay directory")
         val pending = listing

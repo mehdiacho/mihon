@@ -1,6 +1,9 @@
 package eu.kanade.tachiyomi.data.backup.models
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.protobuf.ProtoNumber
 import mihon.core.common.extensions.JsonObjectEmptyBytes
 import mihon.core.common.extensions.toByteArray
@@ -8,6 +11,8 @@ import mihon.core.common.extensions.toEpochMillisOrZero
 import mihon.core.common.extensions.toInstantOrNull
 import mihon.core.common.extensions.toJsonObject
 import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.ebook.model.EbookAnnotation
+import tachiyomi.domain.ebook.model.EbookBookmark
 import kotlin.time.Instant
 
 @Serializable
@@ -34,8 +39,19 @@ class BackupChapter(
     // Whether the configured server held a copy, kept apart from the above the same way the app
     // shows it: a chapter moved off the device to the server is on the server, not downloaded.
     @ProtoNumber(901) var onServer: Boolean = false,
+    @ProtoNumber(902) var ebookLocator: String? = null,
+    @ProtoNumber(903) var ebookBookmarks: List<BackupEbookBookmark> = emptyList(),
+    @ProtoNumber(904) var ebookAnnotations: List<BackupEbookAnnotation> = emptyList(),
 ) {
     fun toChapterImpl(): Chapter {
+        val parsedMemo = this@BackupChapter.memo.toJsonObject()
+        val mergedMemo = if (!ebookLocator.isNullOrBlank() && "ebookLocator" !in parsedMemo) {
+            val elem = runCatching { Json.parseToJsonElement(ebookLocator!!) }.getOrNull()
+                ?: JsonPrimitive(ebookLocator)
+            JsonObject(parsedMemo + ("ebookLocator" to elem))
+        } else {
+            parsedMemo
+        }
         return Chapter.create().copy(
             url = this@BackupChapter.url,
             name = this@BackupChapter.name,
@@ -48,21 +64,35 @@ class BackupChapter(
             dateFetch = Instant.fromEpochMilliseconds(this@BackupChapter.dateFetch),
             dateUpload = this@BackupChapter.dateUpload.toInstantOrNull(),
             sourceOrder = this@BackupChapter.sourceOrder,
-            memo = this@BackupChapter.memo.toJsonObject(),
+            memo = mergedMemo,
         )
     }
 }
 
-fun Chapter.toBackupChapter() = BackupChapter(
-    url = url,
-    name = name,
-    chapterNumber = chapterNumber.toFloat(),
-    scanlator = scanlator,
-    read = read,
-    bookmark = bookmark,
-    lastPageRead = lastPageRead.toLong(),
-    dateFetch = dateFetch.toEpochMilliseconds(),
-    dateUpload = dateUpload.toEpochMillisOrZero(),
-    sourceOrder = sourceOrder,
-    memo = memo.toByteArray(),
-)
+fun Chapter.toBackupChapter(
+    bookmarks: List<EbookBookmark> = emptyList(),
+    annotations: List<EbookAnnotation> = emptyList(),
+): BackupChapter {
+    val locatorElement = memo["ebookLocator"]
+    val locatorStr = when (locatorElement) {
+        null -> null
+        is JsonPrimitive -> if (locatorElement.isString) locatorElement.content else locatorElement.toString()
+        else -> locatorElement.toString()
+    }
+    return BackupChapter(
+        url = url,
+        name = name,
+        chapterNumber = chapterNumber.toFloat(),
+        scanlator = scanlator,
+        read = read,
+        bookmark = bookmark,
+        lastPageRead = lastPageRead.toLong(),
+        dateFetch = dateFetch.toEpochMilliseconds(),
+        dateUpload = dateUpload.toEpochMillisOrZero(),
+        sourceOrder = sourceOrder,
+        memo = memo.toByteArray(),
+        ebookLocator = locatorStr,
+        ebookBookmarks = bookmarks.map { it.toBackupEbookBookmark() },
+        ebookAnnotations = annotations.map { it.toBackupEbookAnnotation() },
+    )
+}

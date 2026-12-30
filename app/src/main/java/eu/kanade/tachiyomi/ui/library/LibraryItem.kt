@@ -14,6 +14,9 @@ data class LibraryItem(
     val badges: Badges,
     /** Blur this cover for privacy. See [tachiyomi.domain.library.model.CoverBlur]. */
     val blurCover: Boolean = false,
+    val isEbook: Boolean = libraryManga.isEbook,
+    val ebookFormat: String? = libraryManga.ebookFormat,
+    val ebookProgressPercent: Int = 0,
 ) {
     val id: Long = libraryManga.id
 

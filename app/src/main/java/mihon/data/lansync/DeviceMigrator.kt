@@ -226,8 +226,10 @@ class DeviceMigrator(
                 }
 
                 // 2. Pull & restore full backup (library, progress, categories, repos, app + NAS settings)
-                _state.value = State.Running("Restoring library & settings", "Pulling full backup from ${link.peerName}…", 0.55f)
-                val backupFile = downloadToTemp("$baseUrl/backup?full=1", link.key, "migrate-$runId.tachibk", MAX_BACKUP_BYTES)
+                _state.value =
+                    State.Running("Restoring library & settings", "Pulling full backup from ${link.peerName}…", 0.55f)
+                val backupFile =
+                    downloadToTemp("$baseUrl/backup?full=1", link.key, "migrate-$runId.tachibk", MAX_BACKUP_BYTES)
                 try {
                     val wm = WorkManager.getInstance(context)
                     val priorFinishedIds = wm.getWorkInfosForUniqueWork("BackupRestore").get()
@@ -240,7 +242,8 @@ class DeviceMigrator(
                         throw IOException("Another backup restore is already running. Wait for it to finish first.")
                     }
                     BackupRestoreWorker.start(wm, Uri.fromFile(backupFile), RestoreOptions())
-                    _state.value = State.Running("Restoring library & settings", "Applying backup on this device…", 0.68f)
+                    _state.value =
+                        State.Running("Restoring library & settings", "Applying backup on this device…", 0.68f)
                     if (!awaitRestore(wm, priorFinishedIds)) {
                         throw IOException("Backup restore did not complete cleanly")
                     }
@@ -255,7 +258,10 @@ class DeviceMigrator(
                     _state.value = State.Running("Transferring downloads", "Reading download manifest…", 0.78f)
                     val manifest = fetchManifest(baseUrl, link.key)
                     val downloadsRoot = storageManager.getDownloadsDirectory()
-                        ?: throw IOException("Storage folder is not configured on this device")
+                    val localRoot = storageManager.getLocalSourceDirectory()
+                    if (downloadsRoot == null && localRoot == null) {
+                        throw IOException("Storage folder is not configured on this device")
+                    }
                     val files = manifest.files
                     files.forEachIndexed { idx, mf ->
                         val frac = 0.78f + (0.18f * (idx + 1).toFloat() / files.size.coerceAtLeast(1))
@@ -264,12 +270,24 @@ class DeviceMigrator(
                             mf.path.substringAfterLast('/'),
                             frac,
                         )
-                        if (!LanSyncProtocol.isSafePath(mf.path)) {
+                        val isLocal = isLocalManifestFile(mf)
+                        val isSafe = if (isLocal) {
+                            LanSyncProtocol.isSafePath(
+                                if (mf.path.startsWith(LanSyncProtocol.LOCAL_ROOT)) {
+                                    mf.path
+                                } else {
+                                    LanSyncProtocol.LOCAL_ROOT + mf.path.trimStart('/')
+                                },
+                            )
+                        } else {
+                            LanSyncProtocol.isSafePath(mf.path)
+                        }
+                        if (!isSafe) {
                             dlSkipped++
                             return@forEachIndexed
                         }
                         val copied = try {
-                            copyChapterFromPeer(baseUrl, link.key, mf, downloadsRoot)
+                            copyChapterFromPeer(baseUrl, link.key, mf, downloadsRoot, localRoot)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -367,16 +385,31 @@ class DeviceMigrator(
     private fun fetchManifest(baseUrl: String, linkKey: String): LanSyncProtocol.Manifest =
         json.decodeFromString(readBoundedString("$baseUrl/manifest", linkKey, MAX_JSON_BYTES))
 
+    private fun isLocalManifestFile(mf: LanSyncProtocol.ManifestFile): Boolean {
+        if (mf.kind == "local" || mf.path.startsWith(LanSyncProtocol.LOCAL_ROOT)) return true
+        if (mf.path.startsWith(LanSyncProtocol.DOWNLOADS_ROOT)) return false
+        val segments = mf.path.split('/').filter { it.isNotEmpty() }
+        return segments.size in 1..2
+    }
+
     private fun copyChapterFromPeer(
         baseUrl: String,
         linkKey: String,
         mf: LanSyncProtocol.ManifestFile,
-        downloadsRoot: UniFile,
+        downloadsRoot: UniFile?,
+        localRoot: UniFile?,
     ): Boolean {
-        val rel = mf.path.removePrefix("downloads/")
+        val isLocal = isLocalManifestFile(mf)
+        val root = (if (isLocal) localRoot else downloadsRoot) ?: return false
+        val rel = if (isLocal) {
+            mf.path.removePrefix(LanSyncProtocol.LOCAL_ROOT)
+        } else {
+            mf.path.removePrefix(LanSyncProtocol.DOWNLOADS_ROOT)
+        }
         val parts = rel.split('/').filter { it.isNotEmpty() }
-        if (parts.size < 2) return false
-        var dir: UniFile = downloadsRoot
+        if (isLocal && parts.isEmpty()) return false
+        if (!isLocal && parts.size < 2) return false
+        var dir: UniFile = root
         for (segment in parts.dropLast(1)) {
             dir = dir.createDirectory(segment) ?: return false
         }

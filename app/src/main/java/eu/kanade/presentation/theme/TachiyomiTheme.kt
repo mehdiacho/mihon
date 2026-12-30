@@ -7,6 +7,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -29,6 +30,8 @@ import eu.kanade.presentation.theme.colorscheme.TokyoNightColorScheme
 import eu.kanade.presentation.theme.colorscheme.YinYangColorScheme
 import eu.kanade.presentation.theme.colorscheme.YotsubaColorScheme
 import mihon.app.di.appGraph
+import tachiyomi.presentation.core.theme.LocalIsOneUi9
+import tachiyomi.presentation.core.theme.OneUi9Typography
 
 @Composable
 fun TachiyomiTheme(
@@ -60,8 +63,9 @@ private fun BaseTachiyomiTheme(
 ) {
     val context = LocalContext.current
     val isDark = isSystemInDarkTheme()
-    val oneUi9Shapes = remember(appTheme) {
-        if (appTheme == AppTheme.ONE_UI_9) {
+    val isOneUi9 = appTheme == AppTheme.ONE_UI_9
+    val oneUi9Shapes = remember(isOneUi9) {
+        if (isOneUi9) {
             Shapes(
                 extraSmall = RoundedCornerShape(10.dp),
                 small = RoundedCornerShape(14.dp),
@@ -73,18 +77,21 @@ private fun BaseTachiyomiTheme(
             null
         }
     }
-    MaterialExpressiveTheme(
-        colorScheme = remember(appTheme, isDark, isAmoled) {
-            getThemeColorScheme(
-                context = context,
-                appTheme = appTheme,
-                isDark = isDark,
-                isAmoled = isAmoled,
-            )
-        },
-        shapes = oneUi9Shapes,
-        content = content,
-    )
+    CompositionLocalProvider(LocalIsOneUi9 provides isOneUi9) {
+        MaterialExpressiveTheme(
+            colorScheme = remember(appTheme, isDark, isAmoled) {
+                getThemeColorScheme(
+                    context = context,
+                    appTheme = appTheme,
+                    isDark = isDark,
+                    isAmoled = isAmoled,
+                )
+            },
+            shapes = oneUi9Shapes,
+            typography = if (isOneUi9) OneUi9Typography else null,
+            content = content,
+        )
+    }
 }
 
 private fun getThemeColorScheme(

@@ -12,8 +12,13 @@ data class LibraryManga(
     val latestUpload: Instant?,
     val chapterFetchedAt: Instant?,
     val lastRead: Instant?,
+    val mediaType: Long = manga.mediaType,
+    val ebookFormat: String? = manga.ebookFormat,
 ) {
     val id: Long = manga.id
+
+    val isEbook: Boolean
+        get() = mediaType == Manga.MEDIA_TYPE_EBOOK
 
     val unreadCount
         get() = totalChapters - readCount

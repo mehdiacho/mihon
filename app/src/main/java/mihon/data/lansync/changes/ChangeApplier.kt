@@ -15,11 +15,16 @@ import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.data.category.CategoryRepositoryImpl
 import tachiyomi.data.chapter.ChapterRepositoryImpl
+import tachiyomi.data.ebook.EbookAnnotationRepositoryImpl
+import tachiyomi.data.ebook.EbookBookmarkRepositoryImpl
+import tachiyomi.data.ebook.EbookProgressRepositoryImpl
 import tachiyomi.data.history.HistoryRepositoryImpl
 import tachiyomi.data.manga.MangaRepositoryImpl
 import tachiyomi.domain.category.model.NewCategory
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.model.ChapterUpdate
+import tachiyomi.domain.ebook.model.EbookAnnotation
+import tachiyomi.domain.ebook.model.EbookBookmark
 import tachiyomi.domain.history.model.HistoryUpdate
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaUpdate
@@ -41,6 +46,9 @@ class ChangeApplier(
     private val chapters: ChapterRepositoryImpl,
     private val categories: CategoryRepositoryImpl,
     private val history: HistoryRepositoryImpl,
+    private val ebookBookmarks: EbookBookmarkRepositoryImpl,
+    private val ebookAnnotations: EbookAnnotationRepositoryImpl,
+    private val ebookProgress: EbookProgressRepositoryImpl,
 ) {
 
     suspend fun apply(change: Change, value: JsonObject): Boolean = try {
@@ -65,6 +73,9 @@ class ChangeApplier(
                 value.bool("bookmark")?.let { chapters.update(ChapterUpdate(chapter.id) { bookmark = it }) }
             }
             ChangeKind.HISTORY_READ -> readHistory(change)
+            ChangeKind.EBOOK_PROGRESS -> ebookProgress(change.target, value)
+            ChangeKind.EBOOK_BOOKMARK -> ebookBookmark(change, value)
+            ChangeKind.EBOOK_ANNOTATION -> ebookAnnotation(change, value)
         }
         true
     } catch (e: Exception) {
@@ -98,6 +109,8 @@ class ChangeApplier(
             genre = (info["genres"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull },
             status = info.long("status") ?: 0L,
             thumbnailUrl = info.str("thumbnailUrl"),
+            mediaType = if (info.str("mediaType") == "ebook") Manga.MEDIA_TYPE_EBOOK else Manga.MEDIA_TYPE_MANGA,
+            ebookFormat = info.str("ebookFormat"),
         )
         return mangas.insertNetworkManga(listOf(manga)).firstOrNull()
     }
@@ -135,6 +148,69 @@ class ChangeApplier(
         val readAt = maxOf(incoming, held?.readAt?.toEpochMilliseconds() ?: 0L)
         history.upsertHistory(
             HistoryUpdate(chapter.id, Instant.fromEpochMilliseconds(readAt), change.value.long("timeRead") ?: 0L),
+        )
+    }
+
+    private suspend fun ebookProgress(target: JsonObject, value: JsonObject) {
+        val chapter = chapter(target) ?: return
+        val locatorObj = value["locator"] as? JsonObject
+        ebookProgress.updateChapterProgress(
+            chapterId = chapter.id,
+            read = value.bool("read"),
+            lastPageRead = value.int("lastPageRead"),
+            locator = locatorObj,
+        )
+    }
+
+    private suspend fun ebookBookmark(change: Change, value: JsonObject) {
+        val chapter = chapter(change.target) ?: return
+        val locatorElem = change.target["locator"] ?: return
+        val locator = if (locatorElem is JsonPrimitive && locatorElem.isString) {
+            locatorElem.content
+        } else {
+            locatorElem.toString()
+        }
+        val modifiedMs = value.long("modifiedAt") ?: change.at
+        val modifiedAt = Instant.fromEpochMilliseconds(modifiedMs)
+        val deletedAt = value.long("deletedAt")?.let(Instant::fromEpochMilliseconds)
+        val existing = ebookBookmarks.getByChapterAndLocator(chapter.id, locator)
+        ebookBookmarks.upsert(
+            EbookBookmark(
+                id = existing?.id ?: 0L,
+                mangaId = chapter.mangaId,
+                chapterId = chapter.id,
+                locator = locator,
+                label = value.str("label") ?: existing?.label.orEmpty(),
+                excerpt = value.str("excerpt") ?: existing?.excerpt.orEmpty(),
+                createdAt = existing?.createdAt ?: modifiedAt,
+                modifiedAt = modifiedAt,
+                deletedAt = deletedAt,
+            ),
+        )
+    }
+
+    private suspend fun ebookAnnotation(change: Change, value: JsonObject) {
+        val chapter = chapter(change.target) ?: return
+        val syncUuid = change.target.str("syncUuid") ?: return
+        val modifiedMs = value.long("modifiedAt") ?: change.at
+        val modifiedAt = Instant.fromEpochMilliseconds(modifiedMs)
+        val deletedAt = value.long("deletedAt")?.let(Instant::fromEpochMilliseconds)
+        val existing = ebookAnnotations.getBySyncUuid(syncUuid)
+        ebookAnnotations.upsert(
+            EbookAnnotation(
+                id = existing?.id ?: 0L,
+                syncUuid = syncUuid,
+                mangaId = chapter.mangaId,
+                chapterId = chapter.id,
+                locatorStart = value.str("locatorStart") ?: existing?.locatorStart.orEmpty(),
+                locatorEnd = value.str("locatorEnd") ?: existing?.locatorEnd.orEmpty(),
+                selectedText = value.str("selectedText") ?: existing?.selectedText.orEmpty(),
+                note = value.str("note") ?: existing?.note.orEmpty(),
+                color = value.str("color") ?: existing?.color ?: EbookAnnotation.DEFAULT_COLOR,
+                createdAt = existing?.createdAt ?: modifiedAt,
+                modifiedAt = modifiedAt,
+                deletedAt = deletedAt,
+            ),
         )
     }
 

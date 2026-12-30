@@ -38,7 +38,12 @@ data class Manga(
     val initialized: Boolean,
     val notes: String,
     val memo: JsonObject,
+    val mediaType: Long = MEDIA_TYPE_MANGA,
+    val ebookFormat: String? = null,
 ) : JavaSerializable {
+
+    val isEbook: Boolean
+        get() = mediaType == MEDIA_TYPE_EBOOK
 
     val favorite: Boolean
         get() = favoriteAt != null
@@ -109,6 +114,9 @@ data class Manga(
         const val CHAPTER_DISPLAY_NUMBER = 0x00100000L
         const val CHAPTER_DISPLAY_MASK = 0x00100000L
 
+        const val MEDIA_TYPE_MANGA = 0L
+        const val MEDIA_TYPE_EBOOK = 1L
+
         /**
          * [favoriteAt] of an entry added to the library before the time it was added was recorded.
          */
@@ -136,6 +144,8 @@ data class Manga(
             initialized = false,
             notes = "",
             memo = JsonObject.EMPTY,
+            mediaType = MEDIA_TYPE_MANGA,
+            ebookFormat = null,
         )
     }
 

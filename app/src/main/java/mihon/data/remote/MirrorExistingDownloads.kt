@@ -4,6 +4,7 @@ import com.hippo.unifile.UniFile
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import eu.kanade.tachiyomi.util.storage.DiskUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -82,7 +83,9 @@ class MirrorExistingDownloads(
         if (!mirror.isEnabled) return
 
         val client = clientProvider.get() ?: return
-        val root = storageManager.getDownloadsDirectory() ?: return
+        val root = storageManager.getDownloadsDirectory()
+        val localRoot = storageManager.getLocalSourceDirectory()
+        if (root == null && localRoot == null) return
 
         // Nothing from a previous run should decide what this one uploads.
         remoteListings.clear()
@@ -93,18 +96,45 @@ class MirrorExistingDownloads(
         // Collected up front so the total is known before the first upload;
         // a progress bar that discovers its own length is not a progress bar.
         val candidates = mutableListOf<Candidate>()
-        root.listFiles().orEmpty().filter { it.isDirectory }.forEach { sourceDir ->
+        root?.listFiles().orEmpty().filter { it.isDirectory }.forEach { sourceDir ->
             val sourceName = sourceDir.name ?: return@forEach
             sourceDir.listFiles().orEmpty().filter { it.isDirectory }.forEach { mangaDir ->
                 val mangaName = mangaDir.name ?: return@forEach
                 mangaDir.listFiles().orEmpty()
                     .filter { it.isFile && it.name?.endsWith(".cbz") == true }
                     .forEach { file ->
-                        candidates += Candidate(file, listOf(sourceName, mangaName, file.name!!))
+                        candidates += Candidate(file, listOf(sourceName, mangaName, file.name!!), isLocalSource = false)
                         _state.value = State.Scanning(candidates.size)
                         // The shade drops notifications posted faster than a
                         // few per second, so the count moves in steps rather
                         // than per file.
+                        if (candidates.size % SCAN_NOTIFY_EVERY == 0) notifier.uploadScanning(candidates.size)
+                    }
+            }
+        }
+        localRoot?.listFiles().orEmpty().forEach { entry ->
+            val entryName = entry.name ?: return@forEach
+            if (entryName.startsWith('.')) return@forEach
+            if (entry.isFile && RemoteMirror.isEbookFileName(entryName)) {
+                val mangaName = DiskUtil.buildValidFilename(RemoteMirror.stripEbookExtension(entryName))
+                candidates += Candidate(
+                    entry,
+                    listOf(RemoteMirror.LOCAL_SOURCE_DIR_NAME, mangaName, entryName),
+                    isLocalSource = true,
+                )
+                _state.value = State.Scanning(candidates.size)
+                if (candidates.size % SCAN_NOTIFY_EVERY == 0) notifier.uploadScanning(candidates.size)
+            } else if (entry.isDirectory) {
+                val mangaName = DiskUtil.buildValidFilename(entryName)
+                entry.listFiles().orEmpty()
+                    .filter { it.isFile && RemoteMirror.isEbookFileName(it.name) }
+                    .forEach { file ->
+                        candidates += Candidate(
+                            file,
+                            listOf(RemoteMirror.LOCAL_SOURCE_DIR_NAME, mangaName, file.name!!),
+                            isLocalSource = true,
+                        )
+                        _state.value = State.Scanning(candidates.size)
                         if (candidates.size % SCAN_NOTIFY_EVERY == 0) notifier.uploadScanning(candidates.size)
                     }
             }
@@ -159,7 +189,7 @@ class MirrorExistingDownloads(
             // peak local footprint is one series instead of the whole library.
             // A no-op unless the user asked for local copies to be removed.
             val nextDirKey = candidates.getOrNull(i + 1)?.let { "${it.segments[0]}/${it.segments[1]}" }
-            if (nextDirKey != dirKey) {
+            if (!candidate.isLocalSource && nextDirKey != dirKey) {
                 freed += maintenance.reclaimSeries(source, manga).freedBytes
             }
 
@@ -182,7 +212,11 @@ class MirrorExistingDownloads(
     /** One PROPFIND per manga directory, reused across its chapters. */
     private val remoteListings = mutableMapOf<String, Map<String, Long>>()
 
-    private data class Candidate(val file: UniFile, val segments: List<String>)
+    private data class Candidate(
+        val file: UniFile,
+        val segments: List<String>,
+        val isLocalSource: Boolean = false,
+    )
 
     companion object {
         private const val SCAN_NOTIFY_EVERY = 50

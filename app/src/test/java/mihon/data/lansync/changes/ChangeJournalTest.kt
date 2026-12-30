@@ -149,4 +149,127 @@ class ChangeJournalTest {
         put("lastRead", lastRead)
         put("timeRead", timeRead)
     }
+
+    @Test
+    fun `ebook progress breaks timestamp ties by higher fraction and page`() = runBlocking {
+        val store = MemoryJournalStore()
+        val journal = ChangeJournal(store, { "phone" })
+        val low = buildJsonObject {
+            put("read", false)
+            put("lastPageRead", 100)
+            put("locator", buildJsonObject { put("fraction", 0.2) })
+        }
+        val high = buildJsonObject {
+            put("read", false)
+            put("lastPageRead", 250)
+            put("locator", buildJsonObject { put("fraction", 0.65) })
+        }
+        journal.receive(
+            listOf(
+                Change("a", "pc", 100L, 0, ChangeKind.EBOOK_PROGRESS, target, low),
+                Change("b", "pc", 100L, 0, ChangeKind.EBOOK_PROGRESS, target, high),
+            ),
+        ) { _, _ -> true }
+
+        val held = store.held(ChangeKind.EBOOK_PROGRESS, ChangeRules.targetKey(target))!!.value
+        assertEquals(JsonPrimitive(250), held["lastPageRead"])
+    }
+
+    @Test
+    fun `ebook bookmarks and annotations do not collide across distinct locators or syncUuids`() = runBlocking {
+        val store = MemoryJournalStore()
+        val journal = ChangeJournal(store, { "phone" })
+
+        val bmTarget1 = buildJsonObject {
+            put("sourceId", "0")
+            put("mangaUrl", "Book.epub")
+            put("chapterUrl", "Book.epub")
+            put("locator", """{"spineIndex":0,"charOffset":10}""")
+        }
+        val bmTarget2 = buildJsonObject {
+            put("sourceId", "0")
+            put("mangaUrl", "Book.epub")
+            put("chapterUrl", "Book.epub")
+            put("locator", """{"spineIndex":1,"charOffset":20}""")
+        }
+        val annTarget1 = buildJsonObject {
+            put("sourceId", "0")
+            put("mangaUrl", "Book.epub")
+            put("chapterUrl", "Book.epub")
+            put("syncUuid", "uuid-1")
+        }
+        val annTarget2 = buildJsonObject {
+            put("sourceId", "0")
+            put("mangaUrl", "Book.epub")
+            put("chapterUrl", "Book.epub")
+            put("syncUuid", "uuid-2")
+        }
+
+        journal.receive(
+            listOf(
+                Change(
+                    "c1",
+                    "pc",
+                    10L,
+                    0,
+                    ChangeKind.EBOOK_BOOKMARK,
+                    bmTarget1,
+                    buildJsonObject { put("label", "One") },
+                ),
+                Change(
+                    "c2",
+                    "pc",
+                    10L,
+                    0,
+                    ChangeKind.EBOOK_BOOKMARK,
+                    bmTarget2,
+                    buildJsonObject { put("label", "Two") },
+                ),
+                Change(
+                    "c3",
+                    "pc",
+                    10L,
+                    0,
+                    ChangeKind.EBOOK_ANNOTATION,
+                    annTarget1,
+                    buildJsonObject { put("note", "N1") },
+                ),
+                Change(
+                    "c4",
+                    "pc",
+                    10L,
+                    0,
+                    ChangeKind.EBOOK_ANNOTATION,
+                    annTarget2,
+                    buildJsonObject { put("note", "N2") },
+                ),
+                Change(
+                    "c5",
+                    "pc",
+                    20L,
+                    0,
+                    ChangeKind.EBOOK_ANNOTATION,
+                    annTarget1,
+                    buildJsonObject { put("deletedAt", 20L) },
+                ),
+            ),
+        ) { _, _ -> true }
+
+        assertEquals(
+            JsonPrimitive("One"),
+            store.held(ChangeKind.EBOOK_BOOKMARK, ChangeRules.targetKey(bmTarget1))!!.value["label"],
+        )
+        assertEquals(
+            JsonPrimitive("Two"),
+            store.held(ChangeKind.EBOOK_BOOKMARK, ChangeRules.targetKey(bmTarget2))!!.value["label"],
+        )
+        assertEquals(
+            JsonPrimitive(20L),
+            store.held(ChangeKind.EBOOK_ANNOTATION, ChangeRules.targetKey(annTarget1))!!.value["deletedAt"],
+        )
+        assertEquals(
+            JsonPrimitive("N2"),
+            store.held(ChangeKind.EBOOK_ANNOTATION, ChangeRules.targetKey(annTarget2))!!.value["note"],
+        )
+    }
 }

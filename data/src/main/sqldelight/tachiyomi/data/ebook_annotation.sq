@@ -1,0 +1,94 @@
+import kotlin.time.Instant;
+
+CREATE TABLE ebook_annotation(
+    id INTEGER NOT NULL PRIMARY KEY,
+    sync_uuid TEXT NOT NULL UNIQUE,
+    manga_id INTEGER NOT NULL,
+    chapter_id INTEGER NOT NULL,
+    locator_start TEXT NOT NULL,
+    locator_end TEXT NOT NULL,
+    selected_text TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    color TEXT NOT NULL DEFAULT 'yellow',
+    created_at INTEGER AS Instant NOT NULL,
+    modified_at INTEGER AS Instant NOT NULL,
+    deleted_at INTEGER AS Instant,
+    FOREIGN KEY(manga_id) REFERENCES manga (id)
+    ON DELETE CASCADE,
+    FOREIGN KEY(chapter_id) REFERENCES chapter (id)
+    ON DELETE CASCADE
+);
+
+CREATE INDEX ebook_annotation_manga_id_index ON ebook_annotation(manga_id);
+CREATE INDEX ebook_annotation_chapter_id_index ON ebook_annotation(chapter_id);
+
+getByMangaId:
+SELECT
+    id, sync_uuid, manga_id, chapter_id, locator_start, locator_end,
+    selected_text, note, color, created_at, modified_at, deleted_at
+FROM ebook_annotation
+WHERE manga_id = :mangaId
+AND deleted_at IS NULL
+ORDER BY created_at ASC;
+
+getByChapterId:
+SELECT
+    id, sync_uuid, manga_id, chapter_id, locator_start, locator_end,
+    selected_text, note, color, created_at, modified_at, deleted_at
+FROM ebook_annotation
+WHERE chapter_id = :chapterId
+AND deleted_at IS NULL
+ORDER BY created_at ASC;
+
+getByMangaIdsIncludingDeleted:
+SELECT
+    id, sync_uuid, manga_id, chapter_id, locator_start, locator_end,
+    selected_text, note, color, created_at, modified_at, deleted_at
+FROM ebook_annotation
+WHERE manga_id IN :mangaIds
+ORDER BY manga_id, chapter_id, created_at ASC;
+
+getBySyncUuid:
+SELECT
+    id, sync_uuid, manga_id, chapter_id, locator_start, locator_end,
+    selected_text, note, color, created_at, modified_at, deleted_at
+FROM ebook_annotation
+WHERE sync_uuid = :syncUuid;
+
+upsert {
+    INSERT INTO ebook_annotation(
+        sync_uuid, manga_id, chapter_id, locator_start, locator_end,
+        selected_text, note, color, created_at, modified_at, deleted_at
+    )
+    VALUES (
+        :syncUuid, :mangaId, :chapterId, :locatorStart, :locatorEnd,
+        :selectedText, :note, :color, :createdAt, :modifiedAt, :deletedAt
+    )
+    ON CONFLICT(sync_uuid) DO UPDATE SET
+        locator_start = CASE WHEN excluded.modified_at >= ebook_annotation.modified_at THEN excluded.locator_start ELSE ebook_annotation.locator_start END,
+        locator_end = CASE WHEN excluded.modified_at >= ebook_annotation.modified_at THEN excluded.locator_end ELSE ebook_annotation.locator_end END,
+        selected_text = CASE WHEN excluded.modified_at >= ebook_annotation.modified_at THEN excluded.selected_text ELSE ebook_annotation.selected_text END,
+        note = CASE WHEN excluded.modified_at >= ebook_annotation.modified_at THEN excluded.note ELSE ebook_annotation.note END,
+        color = CASE WHEN excluded.modified_at >= ebook_annotation.modified_at THEN excluded.color ELSE ebook_annotation.color END,
+        modified_at = CASE WHEN excluded.modified_at >= ebook_annotation.modified_at THEN excluded.modified_at ELSE ebook_annotation.modified_at END,
+        deleted_at = CASE WHEN excluded.modified_at >= ebook_annotation.modified_at THEN excluded.deleted_at ELSE ebook_annotation.deleted_at END;
+
+    SELECT
+        id, sync_uuid, manga_id, chapter_id, locator_start, locator_end,
+        selected_text, note, color, created_at, modified_at, deleted_at
+    FROM ebook_annotation
+    WHERE sync_uuid = :syncUuid;
+}
+
+softDelete {
+    UPDATE ebook_annotation
+    SET deleted_at = :deletedAt,
+        modified_at = :deletedAt
+    WHERE sync_uuid = :syncUuid;
+
+    SELECT
+        id, sync_uuid, manga_id, chapter_id, locator_start, locator_end,
+        selected_text, note, color, created_at, modified_at, deleted_at
+    FROM ebook_annotation
+    WHERE sync_uuid = :syncUuid;
+}

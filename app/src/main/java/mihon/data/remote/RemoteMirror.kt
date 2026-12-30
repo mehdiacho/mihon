@@ -8,6 +8,7 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadProvider
+import eu.kanade.tachiyomi.util.storage.DiskUtil
 import eu.kanade.tachiyomi.util.system.isConnectedToWifi
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -110,12 +111,20 @@ class RemoteMirror(
 
     /**
      * Builds the remote path for a chapter. Mirrors the local layout
-     * (`<source>/<manga>/<chapter>.cbz`) so that a Komga library pointed at the
-     * remote root sees one series per manga directory, which is how Komga
-     * decides what a series is.
+     * (`<source>/<manga>/<chapter>.cbz` or `"Local source"/<manga>/<book>.<ext>`) so that
+     * a Komga library or NAS server sees one series per manga directory.
      */
     fun segmentsFor(sourceDirName: String, mangaDirName: String, chapterFileName: String): List<String> =
         listOf(sourceDirName, mangaDirName, chapterFileName)
+
+    fun segmentsForLocalEbook(
+        mangaTitle: String,
+        chapterFileName: String,
+        disallowNonAscii: Boolean = false,
+    ): List<String> {
+        val mangaDirName = DiskUtil.buildValidFilename(mangaTitle, disallowNonAscii = disallowNonAscii)
+        return listOf(LOCAL_SOURCE_DIR_NAME, mangaDirName, chapterFileName)
+    }
 
     /**
      * Same, but preferring the name the remote already holds the chapter under.
@@ -458,7 +467,8 @@ class RemoteMirror(
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(segments.joinToString("/").toByteArray())
             .joinToString("") { "%02x".format(it) }
-        return File(cacheDir, "$digest.cbz")
+        val ext = cacheExtensionFor(segments.lastOrNull())
+        return File(cacheDir, "$digest.$ext")
     }
 
     /** Keeps the fetch cache under budget, deleting least recently used first. */
@@ -480,8 +490,37 @@ class RemoteMirror(
 
     companion object {
         private const val CACHE_DIR_NAME = "remote_mirror"
+        const val LOCAL_SOURCE_DIR_NAME = "Local source"
 
-        fun chapterFileName(chapterDirName: String): String = "$chapterDirName.cbz"
+        private val EBOOK_EXTENSIONS = setOf("epub", "pdf", "fb2", "mobi", "azw3", "txt")
+
+        fun chapterFileName(chapterDirName: String, extension: String = "cbz"): String =
+            "$chapterDirName.$extension"
+
+        fun isEbookFileName(name: String?): Boolean = ebookExtensionOf(name) != null
+
+        fun ebookExtensionOf(name: String?): String? {
+            if (name.isNullOrBlank()) return null
+            val lower = name.trim().lowercase()
+            if (lower.endsWith(".fb2.zip")) return "fb2.zip"
+            val ext = lower.substringAfterLast('.', "")
+            return ext.takeIf { it in EBOOK_EXTENSIONS }
+        }
+
+        fun stripEbookExtension(name: String): String {
+            val lower = name.lowercase()
+            if (lower.endsWith(".fb2.zip")) return name.dropLast(".fb2.zip".length)
+            val dot = name.lastIndexOf('.')
+            return if (dot > 0) name.substring(0, dot) else name
+        }
+
+        fun cacheExtensionFor(fileName: String?): String {
+            if (fileName.isNullOrBlank()) return "cbz"
+            val lower = fileName.trim().lowercase()
+            if (lower.endsWith(".fb2.zip")) return "fb2.zip"
+            val ext = lower.substringAfterLast('.', "")
+            return if (ext.length in 1..8 && ext.all { it.isLetterOrDigit() }) ext else "cbz"
+        }
     }
 }
 
@@ -494,3 +533,31 @@ class RemoteMirror(
  */
 fun DownloadProvider.remoteChapterFileNames(name: String, scanlator: String?, url: String): List<String> =
     getValidChapterDirNames(name, scanlator, url).filter { it.endsWith(".cbz") }
+
+/**
+ * Remote file name candidates for either a comic chapter (`.cbz`) or an ebook (native extension).
+ */
+fun DownloadProvider.remoteChapterFileNames(
+    name: String,
+    scanlator: String?,
+    url: String,
+    isEbook: Boolean,
+    ebookFormat: String?,
+): List<String> {
+    if (!isEbook) return remoteChapterFileNames(name, scanlator, url)
+    val urlLeaf = url.substringAfterLast('/')
+    val urlExt = RemoteMirror.ebookExtensionOf(urlLeaf)
+    val ext = ebookFormat?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: urlExt ?: "epub"
+    return buildList {
+        if (urlExt != null && urlLeaf.isNotBlank()) add(urlLeaf)
+        val sanitized = DiskUtil.buildValidFilename(
+            name.ifBlank { "Book" },
+            disallowNonAscii = false,
+        )
+        add("$sanitized.$ext")
+        if (name.isNotBlank()) add("${DiskUtil.buildValidFilename(name)}.$ext")
+        if (ext == "fb2") {
+            add("$sanitized.fb2.zip")
+        }
+    }.distinct()
+}

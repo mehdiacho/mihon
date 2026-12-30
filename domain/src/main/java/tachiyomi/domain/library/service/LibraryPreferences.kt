@@ -7,6 +7,7 @@ import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.core.common.preference.TriState
 import tachiyomi.core.common.preference.getEnum
+import tachiyomi.domain.ebook.model.LibraryMediaFilter
 import tachiyomi.domain.library.model.LibraryDisplayMode
 import tachiyomi.domain.library.model.LibrarySort
 import tachiyomi.domain.manga.model.Manga
@@ -127,6 +128,11 @@ class LibraryPreferences(
     val filterCompleted: Preference<TriState> = preferenceStore.getEnum(
         "pref_filter_library_completed_v2",
         TriState.DISABLED,
+    )
+
+    val libraryMediaFilter: Preference<LibraryMediaFilter> = preferenceStore.getEnum(
+        "library_media_filter",
+        LibraryMediaFilter.ALL,
     )
 
     val filterIntervalCustom: Preference<TriState> = preferenceStore.getEnum(

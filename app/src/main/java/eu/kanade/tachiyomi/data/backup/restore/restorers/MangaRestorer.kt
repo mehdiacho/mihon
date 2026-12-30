@@ -48,6 +48,12 @@ class MangaRestorer(
                 },
                 tracks = backupManga.tracking.map { it.getTrackImpl() },
                 excludedScanlators = backupManga.excludedScanlators,
+                ebookBookmarks = backupManga.chapters
+                    .filter { it.ebookBookmarks.isNotEmpty() }
+                    .associate { ch -> ch.url to ch.ebookBookmarks.map { it.toBookmarkImpl() } },
+                ebookAnnotations = backupManga.chapters
+                    .filter { it.ebookAnnotations.isNotEmpty() }
+                    .associate { ch -> ch.url to ch.ebookAnnotations.map { it.toAnnotationImpl() } },
             )
         }
 

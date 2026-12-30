@@ -121,5 +121,74 @@ class BackupSchemaTest {
         assertEquals(null, proto.decodeFromByteArray(Backup.serializer(), old).remoteStorage)
     }
 
+    @Test
+    fun `BackupManga tags 902 and 903 round trip and preserve mediaType and ebookFormat`() {
+        val manga = BackupManga(
+            source = 0L,
+            url = "Book.epub",
+            title = "Book",
+            mediaType = 1,
+            ebookFormat = "epub",
+        )
+        val encoded = proto.encodeToByteArray(BackupManga.serializer(), manga).toUByteList()
+        // (902 << 3) | 0 = 0xB0 0x38, value 1
+        assertTrue(encoded.windowed(3).contains(listOf(0xB0u, 0x38u, 0x01u).map { it.toUByte() }))
+        // (903 << 3) | 2 = 0xBA 0x38
+        assertTrue(encoded.windowed(2).contains(listOf(0xBAu, 0x38u).map { it.toUByte() }))
+
+        val decoded = proto.decodeFromByteArray(
+            BackupManga.serializer(),
+            proto.encodeToByteArray(BackupManga.serializer(), manga),
+        )
+        assertEquals(1, decoded.mediaType)
+        assertEquals("epub", decoded.ebookFormat)
+        val domain = decoded.getMangaImpl()
+        assertEquals(1L, domain.mediaType)
+        assertEquals("epub", domain.ebookFormat)
+    }
+
+    @Test
+    fun `BackupChapter tags 902 903 904 and study models round trip`() {
+        val bm = BackupEbookBookmark(
+            locator = """{"spineIndex":2,"charOffset":42}""",
+            label = "Chapter 3",
+            excerpt = "Some text",
+            createdAt = 1_700_000_000_000L,
+            modifiedAt = 1_700_000_001_000L,
+            deletedAt = null,
+        )
+        val ann = BackupEbookAnnotation(
+            syncUuid = "uuid-1",
+            locatorStart = """{"spineIndex":2,"charOffset":10}""",
+            locatorEnd = """{"spineIndex":2,"charOffset":20}""",
+            selectedText = "highlight",
+            note = "important",
+            color = "green",
+            createdAt = 1_700_000_000_000L,
+            modifiedAt = 1_700_000_002_000L,
+            deletedAt = 1_700_000_003_000L,
+        )
+        val ch = BackupChapter(
+            url = "Book.epub",
+            name = "Book",
+            ebookLocator = """{"spineIndex":2,"charOffset":42,"fraction":0.25}""",
+            ebookBookmarks = listOf(bm),
+            ebookAnnotations = listOf(ann),
+        )
+        val bytes = proto.encodeToByteArray(BackupChapter.serializer(), ch)
+        val ubytes = bytes.toUByteList()
+        // (902 << 3) | 2 = 0xB2 0x38; (903 << 3) | 2 = 0xBA 0x38; (904 << 3) | 2 = 0xC2 0x38
+        assertTrue(ubytes.windowed(2).contains(listOf(0xB2u, 0x38u).map { it.toUByte() }))
+        assertTrue(ubytes.windowed(2).contains(listOf(0xBAu, 0x38u).map { it.toUByte() }))
+        assertTrue(ubytes.windowed(2).contains(listOf(0xC2u, 0x38u).map { it.toUByte() }))
+
+        val decoded = proto.decodeFromByteArray(BackupChapter.serializer(), bytes)
+        assertEquals(ch.ebookLocator, decoded.ebookLocator)
+        assertEquals(listOf(bm), decoded.ebookBookmarks)
+        assertEquals(listOf(ann), decoded.ebookAnnotations)
+        val domainCh = decoded.toChapterImpl()
+        assertTrue("ebookLocator" in domainCh.memo)
+    }
+
     private fun ByteArray.toUByteList() = map { it.toUByte() }
 }

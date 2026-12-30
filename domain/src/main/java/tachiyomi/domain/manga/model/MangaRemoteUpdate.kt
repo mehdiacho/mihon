@@ -17,4 +17,6 @@ data class MangaRemoteUpdate(
     val memo: JsonObject,
     val initialized: Boolean,
     val coverLastModified: Instant?,
+    val mediaType: Long? = null,
+    val ebookFormat: String? = null,
 )

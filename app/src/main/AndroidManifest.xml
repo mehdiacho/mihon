@@ -92,7 +92,18 @@
 
                 <data android:scheme="tachimana" />
                 <data android:host="link" />
-                <data android:host="migrate" />
+            </intent-filter>
+
+            <!-- Fork: variant-specific Smart Switch migration & link invites so each installed variant resolves directly without an OS chooser. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="tachimana" />
+                <data android:host="${tachimanaMigrateHost}" />
+                <data android:host="${tachimanaLinkHost}" />
             </intent-filter>
 
             <!-- Open backup files -->
@@ -221,6 +232,12 @@
         </activity>
 
         <activity
+            android:name=".ui.reader.ebook.EbookReaderActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
+            android:exported="false"
+            android:launchMode="singleTask" />
+
+        <activity
             android:name=".ui.security.UnlockActivity"
             android:exported="false"
             android:theme="@style/Theme.Tachiyomi" />
@@ -293,6 +310,11 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+
+        <service
+            android:name="mihon.data.lansync.LanSyncMigrationService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

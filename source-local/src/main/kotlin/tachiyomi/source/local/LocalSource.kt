@@ -1,6 +1,7 @@
 package tachiyomi.source.local
 
 import android.content.Context
+import android.graphics.Bitmap
 import com.hippo.unifile.UniFile
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
@@ -24,10 +25,21 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromStream
 import logcat.LogPriority
 import mihon.core.archive.archiveReader
 import mihon.core.archive.epubReader
+import mihon.core.ebook.EbookClassification
+import mihon.core.ebook.EbookException
+import mihon.core.ebook.EbookFormat
+import mihon.core.ebook.EbookLimits
+import mihon.core.ebook.EbookParser
+import mihon.core.ebook.EpubParser
+import mihon.core.ebook.PdfPageRenderer
+import mihon.core.ebook.PdfParser
 import nl.adaptivity.xmlutil.core.AndroidXmlReader
 import nl.adaptivity.xmlutil.serialization.XML
 import tachiyomi.core.common.i18n.stringResource
@@ -50,6 +62,9 @@ import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalSourceFileSystem
 import tachiyomi.source.local.metadata.fillMetadata
 import uy.kohesive.injekt.injectLazy
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import kotlin.time.Duration.Companion.days
@@ -96,15 +111,18 @@ class LocalSource(
             0L
         }
 
-        var mangaDirs = fileSystem.getFilesInBaseDirectory()
-            // Filter out files that are hidden and is not a folder
-            .filter { it.isDirectory && !it.name.orEmpty().startsWith('.') }
+        var localEntries = fileSystem.getFilesInBaseDirectory()
+            .filter {
+                val name = it.name.orEmpty()
+                !name.startsWith('.') && (it.isDirectory || fileSystem.isSupportedEbookFile(name))
+            }
             .distinctBy { it.name }
             .filter {
+                val name = it.name.orEmpty()
                 if (lastModifiedLimit == 0L && query.isBlank()) {
                     true
                 } else if (lastModifiedLimit == 0L) {
-                    it.name.orEmpty().contains(query, ignoreCase = true)
+                    name.contains(query, ignoreCase = true)
                 } else {
                     it.lastModified() >= lastModifiedLimit
                 }
@@ -113,17 +131,17 @@ class LocalSource(
         filters.forEach { filter ->
             when (filter) {
                 is OrderBy.Popular -> {
-                    mangaDirs = if (filter.state!!.ascending) {
-                        mangaDirs.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name.orEmpty() })
+                    localEntries = if (filter.state!!.ascending) {
+                        localEntries.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { displayTitle(it) })
                     } else {
-                        mangaDirs.sortedWith(compareByDescending(String.CASE_INSENSITIVE_ORDER) { it.name.orEmpty() })
+                        localEntries.sortedWith(compareByDescending(String.CASE_INSENSITIVE_ORDER) { displayTitle(it) })
                     }
                 }
                 is OrderBy.Latest -> {
-                    mangaDirs = if (filter.state!!.ascending) {
-                        mangaDirs.sortedBy(UniFile::lastModified)
+                    localEntries = if (filter.state!!.ascending) {
+                        localEntries.sortedBy(UniFile::lastModified)
                     } else {
-                        mangaDirs.sortedByDescending(UniFile::lastModified)
+                        localEntries.sortedByDescending(UniFile::lastModified)
                     }
                 }
                 else -> {
@@ -132,16 +150,29 @@ class LocalSource(
             }
         }
 
-        val mangas = mangaDirs
-            .map { mangaDir ->
+        val mangas = localEntries
+            .map { entry ->
                 async {
+                    val entryName = entry.name.orEmpty()
                     SManga.create().apply {
-                        title = mangaDir.name.orEmpty()
-                        url = mangaDir.name.orEmpty()
+                        url = entryName
+                        title = displayTitle(entry)
 
                         // Try to find the cover
-                        coverManager.find(mangaDir.name.orEmpty())?.let {
-                            thumbnail_url = it.uri.toString()
+                        coverManager.find(entryName)?.let {
+                            thumbnail_url = it.safeUriString()
+                        }
+
+                        if (entry.isFile) {
+                            val format = EbookFormat.fromExtension(entryName)
+                            if (format != null && format != EbookFormat.EPUB) {
+                                memo = withEbookMemo(memo, "ebook", format.extension)
+                            } else if (format == EbookFormat.EPUB) {
+                                val classification = runCatching { classifyEpubSafe(entry) }.getOrNull()
+                                if (classification == EbookClassification.EBOOK) {
+                                    memo = withEbookMemo(memo, "ebook", "epub")
+                                }
+                            }
                         }
                     }
                 }
@@ -165,7 +196,20 @@ class LocalSource(
     // Manga details related
     private suspend fun getMangaDetails(manga: SManga): SManga = withContext(Dispatchers.IO) {
         coverManager.find(manga.url)?.let {
-            manga.thumbnail_url = it.uri.toString()
+            manga.thumbnail_url = it.safeUriString()
+        }
+
+        val singleBookFile = fileSystem.getSingleBookFile(manga.url)
+        if (singleBookFile != null) {
+            try {
+                // Single-file books have no directory; skip .noxml writes and synthesize metadata directly.
+                populateFromEbookFile(singleBookFile, manga, chapter = null)
+            } catch (e: DrmProtectedBookException) {
+                throw e
+            } catch (e: Throwable) {
+                logcat(LogPriority.ERROR, e) { "Error reading single-file ebook metadata for ${manga.title}" }
+            }
+            return@withContext manga
         }
 
         // Augment manga details based on metadata files
@@ -212,17 +256,28 @@ class LocalSource(
 
                 // Copy ComicInfo.xml from chapter archive to top level if found
                 noXmlFile == null -> {
-                    val chapterArchives = mangaDirFiles.filter(Archive::isSupported)
+                    val chapterArchives = mangaDirFiles.filter {
+                        Archive.isSupported(it) && !fileSystem.isSupportedEbookFile(it.name)
+                    }
 
                     val copiedFile = copyComicInfoFileFromChapters(chapterArchives, mangaDir)
                     if (copiedFile != null) {
                         setMangaDetailsFromComicInfoFile(copiedFile.openInputStream(), manga)
                     } else {
-                        // Avoid re-scanning
-                        mangaDir.createFile(".noxml")
+                        val ebookFiles = mangaDirFiles.filter {
+                            it.isFile && fileSystem.isSupportedEbookFile(it.name)
+                        }
+                        if (ebookFiles.isNotEmpty()) {
+                            populateFromEbookFile(ebookFiles.first(), manga, chapter = null)
+                        } else {
+                            // Avoid re-scanning
+                            mangaDir.createFile(".noxml")
+                        }
                     }
                 }
             }
+        } catch (e: DrmProtectedBookException) {
+            throw e
         } catch (e: Throwable) {
             logcat(LogPriority.ERROR, e) { "Error setting manga details from local metadata for ${manga.title}" }
         }
@@ -291,17 +346,41 @@ class LocalSource(
 
     // Chapters
     private suspend fun getChapterList(manga: SManga): List<SChapter> = withContext(Dispatchers.IO) {
+        val singleBookFile = fileSystem.getSingleBookFile(manga.url)
+        if (singleBookFile != null) {
+            val fileName = singleBookFile.name.orEmpty()
+            val chapter = SChapter.create().apply {
+                url = fileName
+                name = fileSystem.stripEbookExtension(fileName)
+                date_upload = singleBookFile.lastModified()
+                chapter_number = 1f
+                try {
+                    populateFromEbookFile(singleBookFile, manga, this)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: DrmProtectedBookException) {
+                    throw e
+                } catch (e: Exception) {
+                    logcat(LogPriority.ERROR, e) { "Failed to read metadata for $fileName" }
+                }
+            }
+            return@withContext listOf(chapter)
+        }
+
         val chapters = fileSystem.getFilesInMangaDirectory(manga.url)
             // Only keep supported formats
             .filterNot { it.name.orEmpty().startsWith('.') }
-            .filter { it.isDirectory || Archive.isSupported(it) || it.extension.equals("epub", true) }
+            .filter {
+                it.isDirectory || Archive.isSupported(it) || fileSystem.isSupportedEbookFile(it.name)
+            }
             .map { chapterFile ->
+                val isEbook = chapterFile.isFile && fileSystem.isSupportedEbookFile(chapterFile.name)
                 SChapter.create().apply {
                     url = "${manga.url}/${chapterFile.name}"
-                    name = if (chapterFile.isDirectory) {
-                        chapterFile.name
-                    } else {
-                        chapterFile.nameWithoutExtension
+                    name = when {
+                        chapterFile.isDirectory -> chapterFile.name
+                        isEbook -> fileSystem.stripEbookExtension(chapterFile.name.orEmpty())
+                        else -> chapterFile.nameWithoutExtension
                     }.orEmpty()
                     date_upload = chapterFile.lastModified()
                     chapter_number = ChapterRecognition
@@ -309,17 +388,16 @@ class LocalSource(
                         .toFloat()
 
                     try {
-                        val format = Format.valueOf(chapterFile)
-                        if (format is Format.Epub) {
-                            format.file.epubReader(context).use { epub ->
-                                epub.fillMetadata(manga, this)
-                            }
+                        if (isEbook) {
+                            populateFromEbookFile(chapterFile, manga, this)
                         } else {
                             getComicInfoForChapter(chapterFile) { stream ->
                                 setChapterDetailsFromComicInfoFile(stream, this)
                             }
                         }
                     } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: DrmProtectedBookException) {
                         throw e
                     } catch (e: Exception) {
                         logcat(LogPriority.ERROR, e) { "Failed to read metadata for ${chapterFile.name}" }
@@ -346,15 +424,22 @@ class LocalSource(
     // Unused stuff
     override suspend fun getPageList(chapter: SChapter): List<Page> = throw UnsupportedOperationException("Unused")
 
+    fun resolveChapterFile(chapter: SChapter): UniFile? = fileSystem.resolveChapterFile(chapter.url)
+
+    fun getEbookFormat(chapter: SChapter): EbookFormat? =
+        resolveChapterFile(chapter)?.name?.let(EbookFormat::fromExtension)
+
     fun getFormat(chapter: SChapter): Format {
         try {
-            val (mangaDirName, chapterName) = chapter.url.split('/', limit = 2)
-            return fileSystem.getBaseDirectory()
-                ?.findFile(mangaDirName)
-                ?.findFile(chapterName)
-                ?.let(Format.Companion::valueOf)
+            val file = fileSystem.resolveChapterFile(chapter.url)
                 ?: throw Exception(context.stringResource(MR.strings.chapter_not_found))
-        } catch (e: Format.UnknownFormatException) {
+            if (file.isFile && fileSystem.isSupportedEbookFile(file.name) &&
+                !file.extension.equals("epub", ignoreCase = true)
+            ) {
+                throw Format.UnknownFormatException()
+            }
+            return Format.valueOf(file)
+        } catch (_: Format.UnknownFormatException) {
             throw Exception(context.stringResource(MR.strings.local_invalid_format))
         } catch (e: Exception) {
             throw e
@@ -363,6 +448,13 @@ class LocalSource(
 
     private fun updateCover(chapter: SChapter, manga: SManga): UniFile? {
         return try {
+            val file = resolveChapterFile(chapter) ?: return null
+            val ebookFormat = if (file.isFile) EbookFormat.fromExtension(file.name.orEmpty()) else null
+            if (ebookFormat != null) {
+                extractEbookCover(file, ebookFormat, manga)?.let { return it }
+                if (ebookFormat != EbookFormat.EPUB) return null
+            }
+
             when (val format = getFormat(chapter)) {
                 is Format.Directory -> {
                     val entry = format.file.listFiles()
@@ -402,10 +494,218 @@ class LocalSource(
         }
     }
 
+    private fun populateFromEbookFile(
+        file: UniFile,
+        manga: SManga,
+        chapter: SChapter?,
+    ) {
+        val fileName = file.name.orEmpty()
+        val format = EbookFormat.fromExtension(fileName) ?: return
+        val stem = fileSystem.stripEbookExtension(fileName)
+        if (format == EbookFormat.PDF) {
+            runCatching { PdfParser.init(context) }
+        }
+        val bytes = readBoundedBookBytes(file)
+        val doc = try {
+            EbookParser.parse(bytes, format, fallbackTitle = stem)
+        } catch (e: EbookException.DrmProtectedException) {
+            throw DrmProtectedBookException(e)
+        }
+
+        val classification = if (format == EbookFormat.EPUB) {
+            EpubParser.classifyDocument(doc)
+        } else {
+            EbookClassification.EBOOK
+        }
+
+        if (classification == EbookClassification.EBOOK) {
+            manga.memo = withEbookMemo(manga.memo, "ebook", format.extension, preserveExistingOverride = true)
+        } else {
+            manga.memo = withEbookMemo(manga.memo, "manga", null, preserveExistingOverride = true)
+        }
+
+        val meta = doc.metadata
+        if (!meta.title.isNullOrBlank()) {
+            if (manga.title.isBlank() || manga.title == fileName || manga.title == stem) {
+                manga.title = meta.title!!
+            }
+        }
+        if (!meta.author.isNullOrBlank() && manga.author.isNullOrBlank()) {
+            manga.author = meta.author
+        }
+        if (!meta.description.isNullOrBlank() && manga.description.isNullOrBlank()) {
+            manga.description = meta.description
+        }
+        if (meta.subjects.isNotEmpty() && manga.genre.isNullOrBlank()) {
+            manga.genre = meta.subjects.joinToString()
+        }
+
+        if (chapter != null) {
+            if (classification == EbookClassification.MANGA && format == EbookFormat.EPUB) {
+                file.epubReader(context).use { epub ->
+                    epub.fillMetadata(manga, chapter)
+                }
+            } else {
+                if (!meta.title.isNullOrBlank() && ('/' !in chapter.url || chapter.name == stem)) {
+                    chapter.name = meta.title!!
+                }
+                if (!meta.author.isNullOrBlank() && chapter.scanlator.isNullOrBlank()) {
+                    chapter.scanlator = meta.author
+                }
+            }
+        }
+
+        if (manga.thumbnail_url.isNullOrBlank() && coverManager.find(manga.url) == null) {
+            extractEbookCoverFromParsed(file, format, meta.coverBytes, manga)
+        }
+    }
+
+    private fun extractEbookCover(file: UniFile, format: EbookFormat, manga: SManga): UniFile? {
+        if (format == EbookFormat.PDF) {
+            runCatching { PdfParser.init(context) }
+        }
+        val bytes = readBoundedBookBytes(file)
+        val stem = fileSystem.stripEbookExtension(file.name.orEmpty())
+        val doc = try {
+            EbookParser.parse(bytes, format, fallbackTitle = stem)
+        } catch (e: EbookException.DrmProtectedException) {
+            throw DrmProtectedBookException(e)
+        }
+        return extractEbookCoverFromParsed(file, format, doc.metadata.coverBytes, manga)
+    }
+
+    private fun extractEbookCoverFromParsed(
+        file: UniFile,
+        format: EbookFormat,
+        coverBytes: ByteArray?,
+        manga: SManga,
+    ): UniFile? {
+        if (coverBytes != null && coverBytes.isNotEmpty()) {
+            return coverManager.update(manga, ByteArrayInputStream(coverBytes))
+        }
+        if (format == EbookFormat.PDF) {
+            val thumbBytes = runCatching { renderPdfPageZeroThumbnail(file) }
+                .onFailure { err ->
+                    if (err is EbookException.DrmProtectedException || err is DrmProtectedBookException) {
+                        throw DrmProtectedBookException(err)
+                    }
+                    logcat(LogPriority.WARN, err) { "Failed to render PDF cover thumbnail for ${file.name}" }
+                }
+                .getOrNull()
+            if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+                return coverManager.update(manga, ByteArrayInputStream(thumbBytes))
+            }
+        }
+        return null
+    }
+
+    private fun renderPdfPageZeroThumbnail(file: UniFile): ByteArray? {
+        var tempFile: File? = null
+        val localFile = if (file.uri.scheme == "file" && !file.uri.path.isNullOrEmpty()) {
+            File(file.uri.path!!)
+        } else {
+            val tmp = File.createTempFile("mihon_pdf_cover_", ".pdf", context.cacheDir)
+            tempFile = tmp
+            file.openInputStream().use { input ->
+                tmp.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            tmp
+        }
+        return try {
+            PdfPageRenderer(localFile).use { renderer ->
+                if (renderer.pageCount <= 0) return null
+                val bitmap = kotlinx.coroutines.runBlocking {
+                    renderer.renderPage(0, PDF_COVER_WIDTH_PX)
+                }
+                try {
+                    val out = ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                    out.toByteArray()
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        } finally {
+            tempFile?.delete()
+        }
+    }
+
+    private fun classifyEpubSafe(file: UniFile): EbookClassification {
+        val bytes = readBoundedBookBytes(file)
+        return EbookParser.classifyEpub(bytes)
+    }
+
+    private fun readBoundedBookBytes(file: UniFile): ByteArray {
+        val len = file.length()
+        if (len > EbookLimits.MAX_BOOK_BYTES) {
+            throw EbookException.TooLargeException(
+                "Book file exceeds maximum allowed size ($len > ${EbookLimits.MAX_BOOK_BYTES})",
+            )
+        }
+        return file.openInputStream().use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > EbookLimits.MAX_BOOK_BYTES) {
+                    throw EbookException.TooLargeException(
+                        "Book file exceeds maximum allowed size ($total > ${EbookLimits.MAX_BOOK_BYTES})",
+                    )
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+    }
+
+    private fun displayTitle(entry: UniFile): String {
+        val raw = entry.name.orEmpty()
+        return if (entry.isFile && fileSystem.isSupportedEbookFile(raw)) {
+            fileSystem.stripEbookExtension(raw)
+        } else {
+            raw
+        }
+    }
+
+    private fun withEbookMemo(
+        existing: JsonObject,
+        mediaType: String,
+        ebookFormat: String?,
+        preserveExistingOverride: Boolean = false,
+    ): JsonObject {
+        if (preserveExistingOverride) {
+            val currentOverride = (existing["mediaTypeOverride"] as? JsonPrimitive)?.contentOrNull
+            if (currentOverride == "true") {
+                return existing
+            }
+        }
+        val map = existing.toMutableMap()
+        map["mediaType"] = JsonPrimitive(mediaType)
+        if (ebookFormat != null) {
+            map["ebookFormat"] = JsonPrimitive(ebookFormat)
+        } else {
+            map.remove("ebookFormat")
+        }
+        return JsonObject(map)
+    }
+
+    private fun UniFile.safeUriString(): String =
+        runCatching { uri?.toString() }.getOrNull() ?: filePath.orEmpty()
+
+    class DrmProtectedBookException(cause: Throwable? = null) :
+        Exception(DRM_ERROR_MESSAGE, cause)
+
     companion object {
         const val ID = 0L
         const val HELP_URL = "https://mihon.app/docs/guides/local-source/"
+        const val DRM_ERROR_MESSAGE = "DRM-protected books are not supported"
 
+        private const val PDF_COVER_WIDTH_PX = 600
         private val LATEST_THRESHOLD = 7.days.inWholeMilliseconds
     }
 }
