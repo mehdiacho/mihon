@@ -24,6 +24,9 @@ object LanSyncProtocol {
     /** Every manifest path for a downloaded chapter starts here. */
     const val DOWNLOADS_ROOT = "downloads/"
 
+    /** Every manifest path for a local source book/chapter starts here. */
+    const val LOCAL_ROOT = "local/"
+
     private const val MAX_HEADER_BYTES = 8 * 1024
 
     data class Request(
@@ -119,10 +122,67 @@ object LanSyncProtocol {
      */
     fun isSafePath(path: String): Boolean {
         if (path.isEmpty() || path.startsWith('/') || path.contains('\\') || path.contains('\u0000')) return false
-        if (!path.startsWith(DOWNLOADS_ROOT)) return false
+        val isDownloads = path.startsWith(DOWNLOADS_ROOT)
+        val isLocal = path.startsWith(LOCAL_ROOT)
+        if (!isDownloads && !isLocal) return false
         // A drive letter, a URI scheme or a home reference has no business in a manifest path
         if (path.contains(':') || path.startsWith('~')) return false
-        return path.split('/').none { it.isEmpty() || it == "." || it == ".." }
+        val segments = path.split('/')
+        if (segments.any { it.isEmpty() || it == "." || it == ".." }) return false
+        return if (isLocal) segments.size >= 2 else segments.size >= 2
+    }
+
+    sealed interface ByteRange {
+        data object None : ByteRange
+        data class Slice(val start: Long, val endInclusive: Long) : ByteRange {
+            val length: Long get() = endInclusive - start + 1
+        }
+        data object Unsatisfiable : ByteRange
+    }
+
+    fun parseByteRange(header: String?, totalSize: Long): ByteRange {
+        if (header.isNullOrBlank()) return ByteRange.None
+        if (totalSize <= 0L) return ByteRange.Unsatisfiable
+        val trimmed = header.trim()
+        if (!trimmed.startsWith("bytes=", ignoreCase = true)) return ByteRange.Unsatisfiable
+        val spec = trimmed.substring(6).trim()
+        if (spec.isEmpty() || ',' in spec) return ByteRange.Unsatisfiable
+        val dash = spec.indexOf('-')
+        if (dash < 0) return ByteRange.Unsatisfiable
+        val left = spec.substring(0, dash).trim()
+        val right = spec.substring(dash + 1).trim()
+        return when {
+            left.isEmpty() -> {
+                val suffix = right.toLongOrNull() ?: return ByteRange.Unsatisfiable
+                if (suffix <= 0L) return ByteRange.Unsatisfiable
+                val start = (totalSize - suffix).coerceAtLeast(0L)
+                ByteRange.Slice(start, totalSize - 1L)
+            }
+            right.isEmpty() -> {
+                val start = left.toLongOrNull() ?: return ByteRange.Unsatisfiable
+                if (start < 0L || start >= totalSize) return ByteRange.Unsatisfiable
+                ByteRange.Slice(start, totalSize - 1L)
+            }
+            else -> {
+                val start = left.toLongOrNull() ?: return ByteRange.Unsatisfiable
+                val end = right.toLongOrNull() ?: return ByteRange.Unsatisfiable
+                if (start < 0L || end < start || start >= totalSize) return ByteRange.Unsatisfiable
+                ByteRange.Slice(start, end.coerceAtMost(totalSize - 1L))
+            }
+        }
+    }
+
+    fun contentTypeFor(path: String): String {
+        val lower = path.lowercase()
+        return when {
+            lower.endsWith(".cbz") -> "application/vnd.comicbook+zip"
+            lower.endsWith(".epub") -> "application/epub+zip"
+            lower.endsWith(".pdf") -> "application/pdf"
+            lower.endsWith(".fb2") || lower.endsWith(".fb2.zip") -> "application/x-fictionbook+xml"
+            lower.endsWith(".mobi") || lower.endsWith(".azw3") -> "application/x-mobipocket-ebook"
+            lower.endsWith(".txt") -> "text/plain; charset=utf-8"
+            else -> "application/octet-stream"
+        }
     }
 
     /** Compared without an early exit, so the response time says nothing about how close a guess was. */
@@ -131,10 +191,17 @@ object LanSyncProtocol {
         return MessageDigest.isEqual(expected.toByteArray(), given.trim().toByteArray())
     }
 
-    fun writeHead(out: OutputStream, status: Int, contentType: String, contentLength: Long?) {
+    fun writeHead(
+        out: OutputStream,
+        status: Int,
+        contentType: String,
+        contentLength: Long?,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ) {
         val reason = when (status) {
             200 -> "OK"
             202 -> "Accepted"
+            206 -> "Partial Content"
             400 -> "Bad Request"
             401 -> "Unauthorized"
             404 -> "Not Found"
@@ -142,6 +209,7 @@ object LanSyncProtocol {
             409 -> "Conflict"
             410 -> "Gone"
             413 -> "Content Too Large"
+            416 -> "Range Not Satisfiable"
             429 -> "Too Many Requests"
             503 -> "Service Unavailable"
             else -> "Internal Server Error"
@@ -150,6 +218,7 @@ object LanSyncProtocol {
             append("HTTP/1.1 $status $reason\r\n")
             append("Content-Type: $contentType\r\n")
             if (contentLength != null) append("Content-Length: $contentLength\r\n")
+            extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
             append("Connection: close\r\n")
             append("Cache-Control: no-store\r\n")
             append("\r\n")

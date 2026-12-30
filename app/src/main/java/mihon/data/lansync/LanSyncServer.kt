@@ -8,6 +8,7 @@ import android.provider.Settings
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import eu.kanade.tachiyomi.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,7 +30,6 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -134,6 +134,7 @@ class LanSyncServer(
         workers?.shutdownNow()
         workers = null
         catalog.clearSensitiveCache()
+        LanSyncMigrationService.stop(context)
         _state.value = State.Off
     }
 
@@ -265,7 +266,13 @@ class LanSyncServer(
             return
         }
 
-        val me = LanSyncLink.LinkResponse(preferences.deviceId, deviceName, links.profileId, links.profileName)
+        val me = LanSyncLink.LinkResponse(
+            deviceId = preferences.deviceId,
+            deviceName = deviceName,
+            profileId = links.profileId,
+            profileName = links.profileName,
+            platform = LanSyncLink.PLATFORM_ANDROID,
+        )
         if (body.profileId != me.profileId) {
             respondJson(out, 409, me)
             return
@@ -322,7 +329,9 @@ class LanSyncServer(
         // Prefer the actual socket peer IP if reachable, falling back to reported host.
         val peerIp = client.inetAddress?.hostAddress?.takeIf { it.isNotBlank() } ?: offer.host
         migrator.value.incomingOffer.value = offer.copy(host = peerIp)
-        logcat(LogPriority.INFO) { "LAN sync received Smart Switch migration offer from ${offer.deviceName} ($peerIp:${offer.port})" }
+        logcat(LogPriority.INFO) {
+            "LAN sync received Smart Switch migration offer from ${offer.deviceName} ($peerIp:${offer.port})"
+        }
         respondJson(out, 200, UploadResult("accepted"))
     }
 
@@ -512,13 +521,53 @@ class LanSyncServer(
                     return
                 }
                 val (file, source) = found
-                LanSyncProtocol.writeHead(
-                    out,
-                    200,
-                    if (file.path.endsWith(".cbz")) "application/vnd.comicbook+zip" else "application/octet-stream",
-                    if (file.packed) null else file.size,
-                )
-                catalog.write(file, source, out)
+                val contentType = LanSyncProtocol.contentTypeFor(file.path)
+                val rangeHeader = request.header("range")
+                if (!file.packed && file.size > 0L && rangeHeader != null) {
+                    when (val range = LanSyncProtocol.parseByteRange(rangeHeader, file.size)) {
+                        is LanSyncProtocol.ByteRange.Slice -> {
+                            LanSyncProtocol.writeHead(
+                                out,
+                                206,
+                                contentType,
+                                range.length,
+                                mapOf(
+                                    "Accept-Ranges" to "bytes",
+                                    "Content-Range" to "bytes ${range.start}-${range.endInclusive}/${file.size}",
+                                ),
+                            )
+                            catalog.writeRange(source, out, range.start, range.endInclusive)
+                        }
+                        LanSyncProtocol.ByteRange.Unsatisfiable -> {
+                            LanSyncProtocol.writeHead(
+                                out,
+                                416,
+                                "application/octet-stream",
+                                0L,
+                                mapOf("Content-Range" to "bytes */${file.size}"),
+                            )
+                        }
+                        LanSyncProtocol.ByteRange.None -> {
+                            LanSyncProtocol.writeHead(
+                                out,
+                                200,
+                                contentType,
+                                file.size,
+                                mapOf("Accept-Ranges" to "bytes"),
+                            )
+                            catalog.write(file, source, out)
+                        }
+                    }
+                } else {
+                    LanSyncProtocol.writeHead(
+                        out,
+                        200,
+                        contentType,
+                        if (file.packed) null else file.size,
+                        if (file.packed) emptyMap() else mapOf("Accept-Ranges" to "bytes"),
+                    )
+                    catalog.write(file, source, out)
+                }
             }
         }
     }
@@ -530,8 +579,16 @@ class LanSyncServer(
     }
 
     private fun advertise(port: Int) {
+        val variantSuffix = BuildConfig.TACHIMANA_VARIANT_ID
+            .takeIf { it != "release" && it != "custom" }
+            ?.let { " ($it)" }
+            .orEmpty()
+        registerNsdService(port, "$deviceName$variantSuffix", allowCollisionRetry = true)
+    }
+
+    private fun registerNsdService(port: Int, name: String, allowCollisionRetry: Boolean) {
         val info = NsdServiceInfo().apply {
-            serviceName = deviceName
+            serviceName = name
             serviceType = LanSyncProtocol.SERVICE_TYPE
             setPort(port)
             // So a device lists the peers of its own profile first
@@ -542,17 +599,27 @@ class LanSyncServer(
                 logcat(LogPriority.INFO) { "LAN sync advertised as ${info.serviceName}" }
             }
             override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) {
-                // Still reachable by address, so not worth stopping over
-                logcat(LogPriority.WARN) { "LAN sync advertising failed: $errorCode" }
+                if (allowCollisionRetry && registration === this) {
+                    logcat(LogPriority.INFO) {
+                        "LAN sync advertising collision ($errorCode) for $name; retrying with port suffix"
+                    }
+                    registerNsdService(port, "$name #$port", allowCollisionRetry = false)
+                } else {
+                    // Still reachable by address, so not worth stopping over
+                    logcat(LogPriority.WARN) { "LAN sync advertising failed: $errorCode" }
+                }
             }
             override fun onServiceUnregistered(info: NsdServiceInfo) {}
             override fun onUnregistrationFailed(info: NsdServiceInfo, errorCode: Int) {}
         }
         runCatching {
-            context.getSystemService(NsdManager::class.java)
-                .registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+            val nsd = context.getSystemService(NsdManager::class.java)
             registration = listener
-        }.onFailure { logcat(LogPriority.WARN, it) { "LAN sync advertising failed" } }
+            nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+        }.onFailure {
+            registration = null
+            logcat(LogPriority.WARN, it) { "LAN sync advertising failed" }
+        }
     }
 
     /** IPv4 addresses on the LAN, for typing into the other device when discovery doesn't find it. */

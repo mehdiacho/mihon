@@ -1,5 +1,6 @@
 package mihon.data.lansync
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.InputStream
@@ -52,6 +53,8 @@ object LanSyncLink {
         val profileId: String,
         val profileName: String,
         val key: String? = null,
+        @SerialName("platform")
+        val platform: String? = null,
     )
 
     /** One linked device, as both sides keep it. */
@@ -78,13 +81,30 @@ object LanSyncLink {
         val code: String?,
     ) {
         fun toUri(): String = buildString {
-            append("$INVITE_SCHEME://link?h=").append(encode("$host:$port"))
+            append("$INVITE_SCHEME://link?h=").append(encode("${formatHost(host)}:$port"))
             deviceId?.let { append("&d=").append(encode(it)) }
             profileId?.let { append("&p=").append(encode(it)) }
             profileName?.let { append("&n=").append(encode(it)) }
             code?.let { append("&c=").append(encode(it)) }
         }
+
+        fun toMigrateUri(hostName: String = "migrate"): String = buildString {
+            val targetHost = hostName.trim().ifEmpty { "migrate" }
+            append("$INVITE_SCHEME://$targetHost?h=").append(encode("${formatHost(host)}:$port"))
+            code?.let { append("&c=").append(encode(it)) }
+        }
     }
+
+    fun isMigrateHost(host: String?): Boolean =
+        host != null && (host.equals("migrate", ignoreCase = true) || host.startsWith("migrate-", ignoreCase = true))
+
+    fun isLinkHost(host: String?): Boolean =
+        host != null && (host.equals("link", ignoreCase = true) || host.startsWith("link-", ignoreCase = true))
+
+    fun baseUrl(host: String, port: Int): String = "http://${formatHost(host)}:$port"
+
+    private fun formatHost(host: String): String =
+        if (':' in host && !host.startsWith('[')) "[$host]" else host
 
     /**
      * Reads exactly [contentLength] bytes after a request head. Null when the length is missing,
@@ -140,7 +160,15 @@ object LanSyncLink {
      * Reads a pasted or scanned invite. Also takes a bare `host:port` (port optional) so the same
      * field works for typing an address.
      */
-    fun parseInvite(text: String): Invite? {
+    fun parseInvite(text: String): Invite? = parseInviteInternal(text, allowMigrate = false)
+
+    /**
+     * Reads a Smart Switch migration or link invite (`tachimana://migrate`, `tachimana://migrate-<variant>`,
+     * `tachimana://link`, `tachimana://link-<variant>`, or a bare `host:port`).
+     */
+    fun parseMigrateInvite(text: String): Invite? = parseInviteInternal(text, allowMigrate = true)
+
+    private fun parseInviteInternal(text: String, allowMigrate: Boolean): Invite? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return null
 
@@ -150,7 +178,9 @@ object LanSyncLink {
         }
 
         val afterScheme = trimmed.substring(INVITE_SCHEME.length + 3)
-        if (!afterScheme.startsWith("link")) return null
+        val uriHost = afterScheme.substringBefore('?').substringBefore('/')
+        val validHost = isLinkHost(uriHost) || (allowMigrate && isMigrateHost(uriHost))
+        if (!validHost) return null
         val params = afterScheme.substringAfter('?', "")
             .split('&')
             .filter { it.isNotEmpty() }
@@ -172,6 +202,23 @@ object LanSyncLink {
     private fun splitHostPort(value: String): Pair<String, Int>? {
         val text = value.trim().removePrefix("http://").trimEnd('/')
         if (text.isEmpty() || text.any { it.isWhitespace() || it == '/' || it == '@' }) return null
+        if (text.startsWith('[')) {
+            val close = text.indexOf(']')
+            if (close <= 1) return null
+            val host = text.substring(1, close)
+            val rest = text.substring(close + 1)
+            return when {
+                rest.isEmpty() -> host to LanSyncProtocol.DEFAULT_PORT
+                rest.startsWith(':') -> {
+                    val port = rest.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+                    host to port
+                }
+                else -> null
+            }
+        }
+        if (text.count { it == ':' } > 1) {
+            return text to LanSyncProtocol.DEFAULT_PORT
+        }
         val colon = text.lastIndexOf(':')
         if (colon < 0) return text to LanSyncProtocol.DEFAULT_PORT
         val host = text.substring(0, colon)

@@ -1,15 +1,29 @@
 package eu.kanade.presentation.library.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.PreviewLightDark
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.Cloud
 import mihon.icons.materialsymbols.rounded.Folder
 import mihon.icons.materialsymbols.rounded.Laptop
 import tachiyomi.presentation.core.components.Badge
+import tachiyomi.presentation.core.theme.LocalIsOneUi9
 
 @Composable
 internal fun DownloadsBadge(count: Int) {
@@ -73,8 +87,83 @@ internal fun DeviceBadge(count: Int) {
 @Composable
 internal fun UnreadBadge(count: Long) {
     if (count > 0) {
-        Badge(text = "$count")
+        if (LocalIsOneUi9.current) {
+            OneUi9UnreadPill(count = count)
+        } else {
+            Badge(text = "$count")
+        }
     }
+}
+
+@Composable
+internal fun OneUi9UnreadPill(count: Long) {
+    if (count <= 0L) return
+    Text(
+        text = "$count",
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        color = MaterialTheme.colorScheme.onPrimary,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontFeatureSettings = "tnum",
+        ),
+    )
+}
+
+@Composable
+internal fun OneUi9DownloadedDot() {
+    Box(
+        modifier = Modifier
+            .padding(2.dp)
+            .size(9.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.tertiary)
+            .border(1.5.dp, Color(0x88000000), CircleShape),
+    )
+}
+
+@Composable
+internal fun EbookFormatBadge(format: String?) {
+    val label = format?.uppercase()?.takeIf { it.isNotBlank() } ?: "BOOK"
+    val isOneUi9 = LocalIsOneUi9.current
+    Badge(
+        text = label,
+        color = if (isOneUi9) {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+        } else {
+            MaterialTheme.colorScheme.primaryContainer
+        },
+        textColor = if (isOneUi9) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        shape = if (isOneUi9) CircleShape else MaterialTheme.shapes.extraSmall,
+    )
+}
+
+@Composable
+internal fun EbookProgressBadge(progressPercent: Int) {
+    if (progressPercent <= 0) return
+    val isOneUi9 = LocalIsOneUi9.current
+    Badge(
+        text = "${progressPercent.coerceIn(0, 100)}%",
+        color = if (isOneUi9) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.secondary
+        },
+        textColor = if (isOneUi9) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSecondary
+        },
+        shape = if (isOneUi9) CircleShape else MaterialTheme.shapes.extraSmall,
+    )
 }
 
 @Composable
@@ -105,6 +194,8 @@ private fun BadgePreview() {
             DownloadsBadge(count = 10)
             RemoteBadge(count = 10)
             UnreadBadge(count = 10)
+            EbookFormatBadge(format = "epub")
+            EbookProgressBadge(progressPercent = 42)
             LanguageBadge(isLocal = true, sourceLanguage = "EN")
             LanguageBadge(isLocal = false, sourceLanguage = "EN")
         }

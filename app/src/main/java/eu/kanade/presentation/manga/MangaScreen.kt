@@ -32,7 +32,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +48,9 @@ import androidx.compose.ui.util.fastAll
 import androidx.compose.ui.util.fastAny
 import androidx.compose.ui.util.fastMap
 import eu.kanade.presentation.components.relativeDateText
+import eu.kanade.presentation.manga.components.BookDetailMetadataCard
+import eu.kanade.presentation.manga.components.BookDetailTab
+import eu.kanade.presentation.manga.components.BookDetailTabRow
 import eu.kanade.presentation.manga.components.ChapterDownloadAction
 import eu.kanade.presentation.manga.components.ChapterHeader
 import eu.kanade.presentation.manga.components.ExpandableMangaDescription
@@ -55,15 +60,20 @@ import eu.kanade.presentation.manga.components.MangaChapterListItem
 import eu.kanade.presentation.manga.components.MangaInfoBox
 import eu.kanade.presentation.manga.components.MangaToolbar
 import eu.kanade.presentation.manga.components.MissingChapterCountListItem
+import eu.kanade.presentation.manga.components.bookStudyItems
+import eu.kanade.presentation.manga.components.flattenBookToc
 import eu.kanade.presentation.util.formatChapterNumber
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.source.getNameForMangaInfo
 import eu.kanade.tachiyomi.ui.manga.ChapterList
 import eu.kanade.tachiyomi.ui.manga.MangaViewModel
 import eu.kanade.tachiyomi.util.system.copyToClipboard
+import mihon.core.ebook.TocEntry
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.roundedfilled.PlayArrow
 import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.ebook.model.EbookAnnotation
+import tachiyomi.domain.ebook.model.EbookBookmark
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.model.StubSource
@@ -114,6 +124,12 @@ fun MangaScreen(
     onEditNotesClicked: () -> Unit,
     coverBlurred: Boolean? = null,
     onToggleCoverBlur: (Boolean) -> Unit = {},
+    onToggleEbookComicMode: () -> Unit = {},
+    onTocEntryClicked: (TocEntry) -> Unit = {},
+    onEbookBookmarkClicked: (EbookBookmark) -> Unit = {},
+    onDeleteEbookBookmark: (EbookBookmark) -> Unit = {},
+    onEbookAnnotationClicked: (EbookAnnotation) -> Unit = {},
+    onDeleteEbookAnnotation: (EbookAnnotation) -> Unit = {},
 
     // For bottom action menu
     onMultiBookmarkClicked: (List<Chapter>, bookmarked: Boolean) -> Unit,
@@ -166,6 +182,12 @@ fun MangaScreen(
             onEditNotesClicked = onEditNotesClicked,
             coverBlurred = coverBlurred,
             onToggleCoverBlur = onToggleCoverBlur,
+            onToggleEbookComicMode = onToggleEbookComicMode,
+            onTocEntryClicked = onTocEntryClicked,
+            onEbookBookmarkClicked = onEbookBookmarkClicked,
+            onDeleteEbookBookmark = onDeleteEbookBookmark,
+            onEbookAnnotationClicked = onEbookAnnotationClicked,
+            onDeleteEbookAnnotation = onDeleteEbookAnnotation,
             onMultiBookmarkClicked = onMultiBookmarkClicked,
             onMultiMarkAsReadClicked = onMultiMarkAsReadClicked,
             onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
@@ -205,6 +227,12 @@ fun MangaScreen(
             onEditNotesClicked = onEditNotesClicked,
             coverBlurred = coverBlurred,
             onToggleCoverBlur = onToggleCoverBlur,
+            onToggleEbookComicMode = onToggleEbookComicMode,
+            onTocEntryClicked = onTocEntryClicked,
+            onEbookBookmarkClicked = onEbookBookmarkClicked,
+            onDeleteEbookBookmark = onDeleteEbookBookmark,
+            onEbookAnnotationClicked = onEbookAnnotationClicked,
+            onDeleteEbookAnnotation = onDeleteEbookAnnotation,
             onMultiBookmarkClicked = onMultiBookmarkClicked,
             onMultiMarkAsReadClicked = onMultiMarkAsReadClicked,
             onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
@@ -254,6 +282,12 @@ private fun MangaScreenSmallImpl(
     onEditNotesClicked: () -> Unit,
     coverBlurred: Boolean? = null,
     onToggleCoverBlur: (Boolean) -> Unit = {},
+    onToggleEbookComicMode: () -> Unit = {},
+    onTocEntryClicked: (TocEntry) -> Unit = {},
+    onEbookBookmarkClicked: (EbookBookmark) -> Unit = {},
+    onDeleteEbookBookmark: (EbookBookmark) -> Unit = {},
+    onEbookAnnotationClicked: (EbookAnnotation) -> Unit = {},
+    onDeleteEbookAnnotation: (EbookAnnotation) -> Unit = {},
 
     // For bottom action menu
     onMultiBookmarkClicked: (List<Chapter>, bookmarked: Boolean) -> Unit,
@@ -270,6 +304,11 @@ private fun MangaScreenSmallImpl(
     onInvertSelection: () -> Unit,
 ) {
     val chapterListState = rememberLazyListState()
+    var selectedBookTab by rememberSaveable { mutableStateOf(BookDetailTab.CHAPTERS) }
+    val flatToc = remember(state.ebookToc) { flattenBookToc(state.ebookToc) }
+    val isPdf = remember(state.manga.ebookFormat) {
+        state.manga.ebookFormat.equals("pdf", ignoreCase = true)
+    }
 
     val (chapters, listItem, isAnySelected) = remember(state) {
         Triple(
@@ -310,6 +349,9 @@ private fun MangaScreenSmallImpl(
                 onClickRefresh = onRefresh,
                 onClickMigrate = onMigrateClicked,
                 onClickEditNotes = onEditNotesClicked,
+                isEpubBook = state.isEpubBook,
+                isEbookMode = state.manga.isEbook,
+                onClickToggleEbookComicMode = onToggleEbookComicMode,
                 coverBlurred = coverBlurred,
                 onToggleCoverBlur = onToggleCoverBlur,
                 actionModeCounter = state.selectedChapters.size,
@@ -423,30 +465,74 @@ private fun MangaScreenSmallImpl(
                         )
                     }
 
-                    item(
-                        key = MangaScreenItem.CHAPTER_HEADER,
-                        contentType = MangaScreenItem.CHAPTER_HEADER,
-                    ) {
-                        ChapterHeader(
-                            enabled = !isAnySelected,
-                            chapterCount = chapters.size,
-                            missingChapterCount = state.missingChapterCount,
-                            onClick = onFilterClicked,
-                        )
+                    if (state.manga.isEbook) {
+                        item(
+                            key = MangaScreenItem.BOOK_META,
+                            contentType = MangaScreenItem.BOOK_META,
+                        ) {
+                            BookDetailMetadataCard(
+                                manga = state.manga,
+                                fileSizeBytes = state.ebookFileSizeBytes,
+                                progressPercent = state.ebookProgressPercent,
+                                hasStarted = state.ebookProgressPercent > 0 || state.hasReadChapters,
+                                hasReadableChapters = state.chapters.isNotEmpty(),
+                                onContinueReading = onContinueReading,
+                            )
+                        }
+                        item(
+                            key = MangaScreenItem.BOOK_TABS,
+                            contentType = MangaScreenItem.BOOK_TABS,
+                        ) {
+                            BookDetailTabRow(
+                                selectedTab = selectedBookTab,
+                                onTabSelected = { selectedBookTab = it },
+                                chapterCount = chapters.size,
+                                tocCount = flatToc.size,
+                                bookmarkCount = state.ebookBookmarks.size,
+                                annotationCount = state.ebookAnnotations.size,
+                            )
+                        }
                     }
 
-                    sharedChapterItems(
-                        manga = state.manga,
-                        chapters = listItem,
-                        isAnyChapterSelected = state.selectedChapters.isNotEmpty(),
-                        chapterSwipeStartAction = chapterSwipeStartAction,
-                        chapterSwipeEndAction = chapterSwipeEndAction,
-                        onChapterClicked = onChapterClicked,
-                        onDownloadChapter = onDownloadChapter,
-                        downloadProgressProvider = downloadProgressProvider,
-                        onChapterSelected = onChapterSelected,
-                        onChapterSwipe = onChapterSwipe,
-                    )
+                    if (!state.manga.isEbook || selectedBookTab == BookDetailTab.CHAPTERS) {
+                        item(
+                            key = MangaScreenItem.CHAPTER_HEADER,
+                            contentType = MangaScreenItem.CHAPTER_HEADER,
+                        ) {
+                            ChapterHeader(
+                                enabled = !isAnySelected,
+                                chapterCount = chapters.size,
+                                missingChapterCount = state.missingChapterCount,
+                                onClick = onFilterClicked,
+                            )
+                        }
+
+                        sharedChapterItems(
+                            manga = state.manga,
+                            chapters = listItem,
+                            isAnyChapterSelected = state.selectedChapters.isNotEmpty(),
+                            chapterSwipeStartAction = chapterSwipeStartAction,
+                            chapterSwipeEndAction = chapterSwipeEndAction,
+                            onChapterClicked = onChapterClicked,
+                            onDownloadChapter = onDownloadChapter,
+                            downloadProgressProvider = downloadProgressProvider,
+                            onChapterSelected = onChapterSelected,
+                            onChapterSwipe = onChapterSwipe,
+                        )
+                    } else {
+                        bookStudyItems(
+                            selectedTab = selectedBookTab,
+                            toc = flatToc,
+                            bookmarks = state.ebookBookmarks,
+                            annotations = state.ebookAnnotations,
+                            isPdf = isPdf,
+                            onTocClick = onTocEntryClicked,
+                            onBookmarkClick = onEbookBookmarkClicked,
+                            onDeleteBookmark = onDeleteEbookBookmark,
+                            onAnnotationClick = onEbookAnnotationClicked,
+                            onDeleteAnnotation = onDeleteEbookAnnotation,
+                        )
+                    }
                 }
             }
         }
@@ -490,6 +576,12 @@ fun MangaScreenLargeImpl(
     onEditNotesClicked: () -> Unit,
     coverBlurred: Boolean? = null,
     onToggleCoverBlur: (Boolean) -> Unit = {},
+    onToggleEbookComicMode: () -> Unit = {},
+    onTocEntryClicked: (TocEntry) -> Unit = {},
+    onEbookBookmarkClicked: (EbookBookmark) -> Unit = {},
+    onDeleteEbookBookmark: (EbookBookmark) -> Unit = {},
+    onEbookAnnotationClicked: (EbookAnnotation) -> Unit = {},
+    onDeleteEbookAnnotation: (EbookAnnotation) -> Unit = {},
 
     // For bottom action menu
     onMultiBookmarkClicked: (List<Chapter>, bookmarked: Boolean) -> Unit,
@@ -520,6 +612,11 @@ fun MangaScreenLargeImpl(
     var topBarHeight by remember { mutableIntStateOf(0) }
 
     val chapterListState = rememberLazyListState()
+    var selectedBookTab by rememberSaveable { mutableStateOf(BookDetailTab.CHAPTERS) }
+    val flatToc = remember(state.ebookToc) { flattenBookToc(state.ebookToc) }
+    val isPdf = remember(state.manga.ebookFormat) {
+        state.manga.ebookFormat.equals("pdf", ignoreCase = true)
+    }
 
     BackHandler(enabled = isAnySelected) {
         onAllChapterSelected(false)
@@ -539,6 +636,9 @@ fun MangaScreenLargeImpl(
                 onClickRefresh = onRefresh,
                 onClickMigrate = onMigrateClicked,
                 onClickEditNotes = onEditNotesClicked,
+                isEpubBook = state.isEpubBook,
+                isEbookMode = state.manga.isEbook,
+                onClickToggleEbookComicMode = onToggleEbookComicMode,
                 coverBlurred = coverBlurred,
                 onToggleCoverBlur = onToggleCoverBlur,
                 onCancelActionMode = { onAllChapterSelected(false) },
@@ -637,6 +737,16 @@ fun MangaScreenLargeImpl(
                             onCopyTagToClipboard = onCopyTagToClipboard,
                             onEditNotes = onEditNotesClicked,
                         )
+                        if (state.manga.isEbook) {
+                            BookDetailMetadataCard(
+                                manga = state.manga,
+                                fileSizeBytes = state.ebookFileSizeBytes,
+                                progressPercent = state.ebookProgressPercent,
+                                hasStarted = state.ebookProgressPercent > 0 || state.hasReadChapters,
+                                hasReadableChapters = state.chapters.isNotEmpty(),
+                                onContinueReading = onContinueReading,
+                            )
+                        }
                     }
                 },
                 endContent = {
@@ -652,30 +762,61 @@ fun MangaScreenLargeImpl(
                                 bottom = contentPadding.calculateBottomPadding(),
                             ),
                         ) {
-                            item(
-                                key = MangaScreenItem.CHAPTER_HEADER,
-                                contentType = MangaScreenItem.CHAPTER_HEADER,
-                            ) {
-                                ChapterHeader(
-                                    enabled = !isAnySelected,
-                                    chapterCount = chapters.size,
-                                    missingChapterCount = state.missingChapterCount,
-                                    onClick = onFilterButtonClicked,
-                                )
+                            if (state.manga.isEbook) {
+                                item(
+                                    key = MangaScreenItem.BOOK_TABS,
+                                    contentType = MangaScreenItem.BOOK_TABS,
+                                ) {
+                                    BookDetailTabRow(
+                                        selectedTab = selectedBookTab,
+                                        onTabSelected = { selectedBookTab = it },
+                                        chapterCount = chapters.size,
+                                        tocCount = flatToc.size,
+                                        bookmarkCount = state.ebookBookmarks.size,
+                                        annotationCount = state.ebookAnnotations.size,
+                                    )
+                                }
                             }
 
-                            sharedChapterItems(
-                                manga = state.manga,
-                                chapters = listItem,
-                                isAnyChapterSelected = state.selectedChapters.isNotEmpty(),
-                                chapterSwipeStartAction = chapterSwipeStartAction,
-                                chapterSwipeEndAction = chapterSwipeEndAction,
-                                onChapterClicked = onChapterClicked,
-                                onDownloadChapter = onDownloadChapter,
-                                downloadProgressProvider = downloadProgressProvider,
-                                onChapterSelected = onChapterSelected,
-                                onChapterSwipe = onChapterSwipe,
-                            )
+                            if (!state.manga.isEbook || selectedBookTab == BookDetailTab.CHAPTERS) {
+                                item(
+                                    key = MangaScreenItem.CHAPTER_HEADER,
+                                    contentType = MangaScreenItem.CHAPTER_HEADER,
+                                ) {
+                                    ChapterHeader(
+                                        enabled = !isAnySelected,
+                                        chapterCount = chapters.size,
+                                        missingChapterCount = state.missingChapterCount,
+                                        onClick = onFilterButtonClicked,
+                                    )
+                                }
+
+                                sharedChapterItems(
+                                    manga = state.manga,
+                                    chapters = listItem,
+                                    isAnyChapterSelected = state.selectedChapters.isNotEmpty(),
+                                    chapterSwipeStartAction = chapterSwipeStartAction,
+                                    chapterSwipeEndAction = chapterSwipeEndAction,
+                                    onChapterClicked = onChapterClicked,
+                                    onDownloadChapter = onDownloadChapter,
+                                    downloadProgressProvider = downloadProgressProvider,
+                                    onChapterSelected = onChapterSelected,
+                                    onChapterSwipe = onChapterSwipe,
+                                )
+                            } else {
+                                bookStudyItems(
+                                    selectedTab = selectedBookTab,
+                                    toc = flatToc,
+                                    bookmarks = state.ebookBookmarks,
+                                    annotations = state.ebookAnnotations,
+                                    isPdf = isPdf,
+                                    onTocClick = onTocEntryClicked,
+                                    onBookmarkClick = onEbookBookmarkClicked,
+                                    onDeleteBookmark = onDeleteEbookBookmark,
+                                    onAnnotationClick = onEbookAnnotationClicked,
+                                    onDeleteAnnotation = onDeleteEbookAnnotation,
+                                )
+                            }
                         }
                     }
                 },

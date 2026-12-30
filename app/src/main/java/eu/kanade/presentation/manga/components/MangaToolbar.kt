@@ -37,6 +37,9 @@ fun MangaToolbar(
     onClickRefresh: () -> Unit,
     onClickMigrate: (() -> Unit)?,
     onClickEditNotes: () -> Unit,
+    isEpubBook: Boolean = false,
+    isEbookMode: Boolean = false,
+    onClickToggleEbookComicMode: (() -> Unit)? = null,
     /** Whether the cover is blurred in the library; null hides the menu item. */
     coverBlurred: Boolean?,
     onToggleCoverBlur: (Boolean) -> Unit,
@@ -149,6 +152,14 @@ fun MangaToolbar(
                             onClick = onClickEditNotes,
                         ),
                     )
+                    if (isEpubBook && onClickToggleEbookComicMode != null) {
+                        add(
+                            AppBar.OverflowAction(
+                                title = if (isEbookMode) "Open as Comic" else "Open as Ebook",
+                                onClick = onClickToggleEbookComicMode,
+                            ),
+                        )
+                    }
                     if (coverBlurred != null) {
                         add(
                             AppBar.OverflowAction(

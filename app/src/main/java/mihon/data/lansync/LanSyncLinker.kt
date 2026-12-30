@@ -11,6 +11,7 @@ import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
 import okhttp3.MediaType.Companion.toMediaType
@@ -71,8 +72,9 @@ class LanSyncLinker(
             platform = LanSyncLink.PLATFORM_ANDROID,
             port = ownPort,
         )
+        val baseUrl = LanSyncLink.baseUrl(host, port)
         val request = Request.Builder()
-            .url("http://$host:$port/link")
+            .url("$baseUrl/link")
             .header(LanSyncProtocol.PAIR_CODE_HEADER, code.filter(Char::isDigit))
             .post(json.encodeToString(body).toRequestBody("application/json".toMediaType()))
             .build()
@@ -84,13 +86,17 @@ class LanSyncLinker(
                     200 -> {
                         val answer = json.decodeFromString<LanSyncLink.LinkResponse>(text)
                         val key = answer.key ?: return@withContext Result.Failed("no key in the answer")
+                        val formattedAddress = "${if (':' in host && !host.startsWith('[')) "[$host]" else host}:$port"
+                        val platform = answer.platform?.takeIf { it.isNotBlank() }
+                            ?: fetchHelloPlatform(baseUrl, key)
+                            ?: LanSyncLink.PLATFORM_DESKTOP
                         val link = LanSyncLink.Link(
                             peerDeviceId = answer.deviceId,
                             peerName = answer.deviceName,
                             profileId = answer.profileId,
                             key = key,
-                            lastAddress = "$host:$port",
-                            platform = LanSyncLink.PLATFORM_DESKTOP,
+                            lastAddress = formattedAddress,
+                            platform = platform,
                         )
                         links.save(link)
                         Result.Linked(link)
@@ -106,6 +112,21 @@ class LanSyncLinker(
             Result.Failed(e.message ?: e.javaClass.simpleName)
         }
     }
+
+    private fun fetchHelloPlatform(baseUrl: String, key: String): String? = runCatching {
+        val request = Request.Builder()
+            .url("$baseUrl/hello")
+            .header(LanSyncLink.LINK_KEY_HEADER, key)
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = response.body.string()
+            json.decodeFromString<HelloPlatform>(body).platform?.takeIf { it.isNotBlank() }
+        }
+    }.getOrNull()
+
+    @Serializable
+    private data class HelloPlatform(val platform: String? = null)
 
     /**
      * Only an install with nothing in its library may join another profile. Taking on a computer's

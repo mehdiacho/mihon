@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import eu.kanade.tachiyomi.ui.library.LibraryItem
 import tachiyomi.domain.library.model.LibraryManga
 import tachiyomi.domain.manga.model.MangaCover
+import tachiyomi.presentation.core.theme.LocalIsOneUi9
 
 @Composable
 internal fun LibraryCompactGrid(
@@ -22,6 +23,7 @@ internal fun LibraryCompactGrid(
     searchQuery: String?,
     onGlobalSearchClicked: () -> Unit,
 ) {
+    val isOneUi9 = LocalIsOneUi9.current
     LazyLibraryGrid(
         modifier = Modifier.fillMaxSize(),
         columns = columns,
@@ -34,6 +36,8 @@ internal fun LibraryCompactGrid(
             contentType = { "library_compact_grid_item" },
         ) { libraryItem ->
             val manga = libraryItem.libraryManga.manga
+            val canContinue = onClickContinueReading != null &&
+                (libraryItem.unreadCount > 0 || (libraryItem.isEbook && libraryItem.libraryManga.totalChapters > 0))
             MangaCompactGridItem(
                 isSelected = manga.id in selection,
                 blurCover = libraryItem.blurCover,
@@ -45,21 +49,60 @@ internal fun LibraryCompactGrid(
                     url = manga.thumbnailUrl,
                     lastModified = manga.coverLastModified,
                 ),
+                progressPercent = libraryItem.ebookProgressPercent.takeIf { libraryItem.isEbook && it > 0 },
                 coverBadgeStart = {
-                    DownloadsBadge(count = libraryItem.badges.downloadCount)
-                    RemoteBadge(count = libraryItem.badges.remoteCount)
-                    DeviceBadge(count = libraryItem.badges.deviceCount)
-                    UnreadBadge(count = libraryItem.badges.unreadCount)
+                    if (libraryItem.isEbook) {
+                        EbookFormatBadge(format = libraryItem.ebookFormat)
+                        if (libraryItem.ebookProgressPercent > 0) {
+                            EbookProgressBadge(progressPercent = libraryItem.ebookProgressPercent)
+                        }
+                    } else if (isOneUi9) {
+                        UnreadBadge(count = libraryItem.badges.unreadCount)
+                        RemoteBadge(count = libraryItem.badges.remoteCount)
+                        DeviceBadge(count = libraryItem.badges.deviceCount)
+                    } else {
+                        DownloadsBadge(count = libraryItem.badges.downloadCount)
+                        RemoteBadge(count = libraryItem.badges.remoteCount)
+                        DeviceBadge(count = libraryItem.badges.deviceCount)
+                        UnreadBadge(count = libraryItem.badges.unreadCount)
+                    }
                 },
                 coverBadgeEnd = {
-                    LanguageBadge(
-                        isLocal = libraryItem.badges.isLocal,
-                        sourceLanguage = libraryItem.badges.sourceLanguage,
-                    )
+                    if (libraryItem.isEbook) {
+                        if (isOneUi9) {
+                            if (libraryItem.isLocal || libraryItem.badges.downloadCount > 0 ||
+                                libraryItem.badges.remoteCount > 0
+                            ) {
+                                OneUi9DownloadedDot()
+                            }
+                        } else {
+                            LanguageBadge(
+                                isLocal = libraryItem.badges.isLocal,
+                                sourceLanguage = libraryItem.badges.sourceLanguage,
+                            )
+                        }
+                    } else if (isOneUi9) {
+                        if (libraryItem.badges.downloadCount > 0 || libraryItem.badges.remoteCount > 0 ||
+                            libraryItem.badges.deviceCount > 0
+                        ) {
+                            OneUi9DownloadedDot()
+                        }
+                        if (libraryItem.badges.isLocal || libraryItem.badges.sourceLanguage.isNotEmpty()) {
+                            LanguageBadge(
+                                isLocal = libraryItem.badges.isLocal,
+                                sourceLanguage = libraryItem.badges.sourceLanguage,
+                            )
+                        }
+                    } else {
+                        LanguageBadge(
+                            isLocal = libraryItem.badges.isLocal,
+                            sourceLanguage = libraryItem.badges.sourceLanguage,
+                        )
+                    }
                 },
                 onLongClick = { onLongClick(libraryItem.libraryManga) },
                 onClick = { onClick(libraryItem.libraryManga) },
-                onClickContinueReading = if (onClickContinueReading != null && libraryItem.unreadCount > 0) {
+                onClickContinueReading = if (canContinue) {
                     { onClickContinueReading(libraryItem.libraryManga) }
                 } else {
                     null

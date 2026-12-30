@@ -56,7 +56,14 @@ class RangeCbzReader private constructor(
         val estLen = 30L + nameLen + entry.extraLenHint + entry.compressedSize + LFH_EXTRA_SLACK
         val endInclusive = minOf(start + estLen - 1L, fileSize - 1L)
 
-        val raw = when (val res = storage.getRange(segments, start, endInclusive, MAX_PAGE_BYTES + 65536L).getOrThrow()) {
+        val raw = when (
+            val res = storage.getRange(
+                segments,
+                start,
+                endInclusive,
+                MAX_PAGE_BYTES + 65536L,
+            ).getOrThrow()
+        ) {
             is RangeResult.Partial -> res.bytes
             is RangeResult.Full -> {
                 if (start > Int.MAX_VALUE || endInclusive + 1L > Int.MAX_VALUE) {

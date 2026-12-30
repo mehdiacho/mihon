@@ -10,12 +10,18 @@ import dev.zacsweers.metro.SingleIn
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import tachiyomi.data.Database
 import tachiyomi.domain.backup.model.RestoredHistory
 import tachiyomi.domain.backup.model.RestoredManga
 import tachiyomi.domain.backup.repository.RestoreRepository
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.repository.ChapterRepository
+import tachiyomi.domain.ebook.model.EbookAnnotation
+import tachiyomi.domain.ebook.model.EbookBookmark
+import tachiyomi.domain.ebook.repository.EbookAnnotationRepository
+import tachiyomi.domain.ebook.repository.EbookBookmarkRepository
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.repository.MangaRepository
@@ -32,6 +38,8 @@ class RestoreRepositoryImpl(
     private val mangaRepository: MangaRepository,
     private val chapterRepository: ChapterRepository,
     private val trackRepository: TrackRepository,
+    private val ebookBookmarkRepository: EbookBookmarkRepository,
+    private val ebookAnnotationRepository: EbookAnnotationRepository,
 ) : RestoreRepository {
 
     override suspend fun restoreManga(entries: List<RestoredManga>, update: suspend (Manga) -> MangaUpdate) {
@@ -56,6 +64,7 @@ class RestoreRepositoryImpl(
             mangaRepository.setMangaCategories(manga.id, entry.categoryIds)
         }
         restoreChapters(manga, entry.chapters)
+        restoreEbookStudyData(manga, entry.ebookBookmarks, entry.ebookAnnotations)
         restoreTracking(manga, entry.tracks)
         restoreHistory(manga, entry.history)
         restoreExcludedScanlators(manga, entry.excludedScanlators)
@@ -64,6 +73,7 @@ class RestoreRepositoryImpl(
 
     private fun mergeManga(manga: Manga, dbManga: Manga): Manga {
         val details = if (dbManga.initialized || !manga.initialized) dbManga else manga
+        val (resolvedMediaType, resolvedFormat) = resolveRestoredMedia(manga, dbManga)
         return dbManga.copy(
             favoriteAt = if (dbManga.favorite || manga.favorite) {
                 listOfNotNull(dbManga.favoriteAt, manga.favoriteAt)
@@ -85,8 +95,26 @@ class RestoreRepositoryImpl(
             // Merge both backup and local data with local winning
             memo = JsonObject(manga.memo + dbManga.memo),
             nextUpdate = dbManga.nextUpdate ?: manga.nextUpdate,
+            mediaType = resolvedMediaType,
+            ebookFormat = resolvedFormat,
         )
     }
+
+    private fun resolveRestoredMedia(backup: Manga, db: Manga): Pair<Long, String?> {
+        if (db.mediaType == Manga.MEDIA_TYPE_EBOOK) {
+            return db.mediaType to (db.ebookFormat ?: backup.ebookFormat ?: memoStr(backup.memo, "ebookFormat"))
+        }
+        val backupIsEbook = backup.mediaType == Manga.MEDIA_TYPE_EBOOK ||
+            memoStr(backup.memo, "mediaType") == "ebook"
+        return if (backupIsEbook) {
+            Manga.MEDIA_TYPE_EBOOK to (backup.ebookFormat ?: memoStr(backup.memo, "ebookFormat") ?: db.ebookFormat)
+        } else {
+            db.mediaType to (db.ebookFormat ?: backup.ebookFormat)
+        }
+    }
+
+    private fun memoStr(memo: JsonObject, key: String): String? =
+        (memo[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
     private suspend fun updateManga(manga: Manga): Manga {
         database.mangaQueries.updateFromBackup(
@@ -107,11 +135,17 @@ class RestoreRepositoryImpl(
             remoteUpdateStrategy = manga.updateStrategy,
             userNotes = manga.notes,
             remoteMemo = manga.memo,
+            mediaType = manga.mediaType,
+            ebookFormat = manga.ebookFormat,
         )
         return manga
     }
 
     private suspend fun insertManga(manga: Manga): Long {
+        val isEbook = manga.mediaType == Manga.MEDIA_TYPE_EBOOK ||
+            memoStr(manga.memo, "mediaType") == "ebook"
+        val resolvedMediaType = if (isEbook) Manga.MEDIA_TYPE_EBOOK else manga.mediaType
+        val resolvedFormat = manga.ebookFormat ?: memoStr(manga.memo, "ebookFormat")
         return database.mangaQueries.insertReturningId(
             userFavoriteAt = manga.favoriteAt,
             sourceId = manga.source,
@@ -133,6 +167,8 @@ class RestoreRepositoryImpl(
             remoteUpdateStrategy = manga.updateStrategy,
             userNotes = manga.notes,
             remoteMemo = manga.memo,
+            mediaType = resolvedMediaType,
+            ebookFormat = resolvedFormat,
         )
             .awaitAsOne()
     }
@@ -284,6 +320,43 @@ class RestoreRepositoryImpl(
                 `private` = track.private,
                 id = track.id,
             )
+        }
+    }
+
+    private suspend fun restoreEbookStudyData(
+        manga: Manga,
+        bookmarksByChapterUrl: Map<String, List<EbookBookmark>>,
+        annotationsByChapterUrl: Map<String, List<EbookAnnotation>>,
+    ) {
+        if (bookmarksByChapterUrl.isEmpty() && annotationsByChapterUrl.isEmpty()) return
+        val chapterIdsByUrl = chapterRepository.getChapterByMangaId(manga.id).associate { it.url to it.id }
+
+        bookmarksByChapterUrl.forEach { (chapterUrl, bookmarks) ->
+            val chapterId = chapterIdsByUrl[chapterUrl] ?: return@forEach
+            bookmarks.forEach { bookmark ->
+                if (bookmark.locator.isBlank()) return@forEach
+                ebookBookmarkRepository.upsert(
+                    bookmark.copy(
+                        id = 0L,
+                        mangaId = manga.id,
+                        chapterId = chapterId,
+                    ),
+                )
+            }
+        }
+
+        annotationsByChapterUrl.forEach { (chapterUrl, annotations) ->
+            val chapterId = chapterIdsByUrl[chapterUrl] ?: return@forEach
+            annotations.forEach { annotation ->
+                if (annotation.syncUuid.isBlank()) return@forEach
+                ebookAnnotationRepository.upsert(
+                    annotation.copy(
+                        id = 0L,
+                        mangaId = manga.id,
+                        chapterId = chapterId,
+                    ),
+                )
+            }
         }
     }
 

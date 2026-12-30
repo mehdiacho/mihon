@@ -25,6 +25,7 @@ import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.ui.reader.ebook.EbookLocatorUtils
 import eu.kanade.tachiyomi.util.chapter.getNextUnread
 import eu.kanade.tachiyomi.util.removeCovers
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +64,7 @@ import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.chapter.interactor.GetBookmarkedChaptersByMangaId
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.ebook.model.LibraryMediaFilter
 import tachiyomi.domain.history.interactor.GetNextChapters
 import tachiyomi.domain.library.model.CoverBlur
 import tachiyomi.domain.library.model.LibraryDisplayMode
@@ -78,6 +80,7 @@ import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.track.interactor.GetTracksPerManga
 import tachiyomi.domain.track.model.Track
 import tachiyomi.source.local.isLocal
+import kotlin.math.roundToInt
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.seconds
 
@@ -155,14 +158,24 @@ class LibraryViewModel(
     // Shared separately so search, selection and dialog changes still reach [state] before the
     // first query result
     private val library = combine(
-        searchQuery.debounce(0.25.seconds),
+        combine(
+            searchQuery.debounce(0.25.seconds),
+            libraryPreferences.libraryMediaFilter.changes(),
+            ::Pair,
+        ),
         getCategories.subscribe(),
         getFavoritesFlow(),
         combine(tracks, getTrackingFiltersFlow(), ::Pair),
         getLibraryItemPreferencesFlow(),
-    ) { searchQuery, categories, favorites, (tracksMap, trackingFilters), itemPreferences ->
-        val showSystemCategory = favorites.any { it.libraryManga.categories.contains(0) }
-        val filteredFavorites = favorites
+    ) { (searchQuery, mediaFilter), categories, favorites, (tracksMap, trackingFilters), itemPreferences ->
+        val mediaCounts = MediaCounts(
+            all = favorites.size,
+            manga = favorites.count { !it.isEbook },
+            books = favorites.count { it.isEbook },
+        )
+        val mediaScopedFavorites = favorites.applyMediaFilter(mediaFilter)
+        val showSystemCategory = mediaScopedFavorites.any { it.libraryManga.categories.contains(0) }
+        val filteredFavorites = mediaScopedFavorites
             .applyFilters(tracksMap, trackingFilters, itemPreferences)
             .let { libraryItems ->
                 if (searchQuery.isNullOrEmpty()) {
@@ -176,6 +189,8 @@ class LibraryViewModel(
         LibraryData(
             isInitialized = true,
             showSystemCategory = showSystemCategory,
+            mediaFilter = mediaFilter,
+            mediaCounts = mediaCounts,
             categories = categories,
             favorites = filteredFavorites,
             tracksMap = tracksMap,
@@ -457,6 +472,12 @@ class LibraryViewModel(
                 val source = sources.getValue(manga.manga.source)
                 val downloadCount = downloadCounts.getValue(manga.id)
                 val deviceCount = devices.count(manga.manga.source, manga.manga.url)
+                val ebookProgress = if (manga.isEbook) {
+                    val chapters = getChaptersByMangaId.await(manga.id, applyScanlatorFilter = false)
+                    computeEbookProgressPercent(manga, chapters)
+                } else {
+                    0
+                }
                 LibraryItem(
                     libraryManga = manga,
                     downloadCount = downloadCount,
@@ -500,6 +521,9 @@ class LibraryViewModel(
                         sourceId = manga.manga.source,
                         genres = manga.manga.genre,
                     ),
+                    isEbook = manga.isEbook,
+                    ebookFormat = manga.ebookFormat,
+                    ebookProgressPercent = ebookProgress,
                 )
             }
         }
@@ -534,7 +558,14 @@ class LibraryViewModel(
 
     suspend fun getNextUnreadChapter(manga: Manga): Chapter? {
         val chapters = getChaptersByMangaId.await(manga.id, applyScanlatorFilter = true)
-        return withContext(Dispatchers.Default) { chapters.getNextUnread(manga, downloadManager) }
+        return withContext(Dispatchers.Default) {
+            chapters.getNextUnread(manga, downloadManager)
+                ?: if (manga.isEbook) chapters.firstOrNull() else null
+        }
+    }
+
+    fun setMediaFilter(filter: LibraryMediaFilter) {
+        libraryPreferences.libraryMediaFilter.set(filter)
     }
 
     /**
@@ -837,9 +868,18 @@ class LibraryViewModel(
     )
 
     @Immutable
+    data class MediaCounts(
+        val all: Int = 0,
+        val manga: Int = 0,
+        val books: Int = 0,
+    )
+
+    @Immutable
     data class LibraryData(
         val isInitialized: Boolean = false,
         val showSystemCategory: Boolean = false,
+        val mediaFilter: LibraryMediaFilter = LibraryMediaFilter.ALL,
+        val mediaCounts: MediaCounts = MediaCounts(),
         val categories: List<Category> = emptyList(),
         val favorites: List<LibraryItem> = emptyList(),
         val tracksMap: Map</* Manga */ Long, List<Track>> = emptyMap(),
@@ -864,6 +904,10 @@ class LibraryViewModel(
         private val activeCategoryIndex: Int = 0,
         private val groupedFavorites: Map<Category, List</* LibraryItem */ Long>> = emptyMap(),
     ) {
+        val mediaFilter: LibraryMediaFilter = libraryData.mediaFilter
+
+        val mediaCounts: MediaCounts = libraryData.mediaCounts
+
         val displayedCategories: List<Category> = groupedFavorites.keys.toList()
 
         val coercedActiveCategoryIndex = activeCategoryIndex.coerceIn(
@@ -873,7 +917,9 @@ class LibraryViewModel(
 
         val activeCategory: Category? = displayedCategories.getOrNull(coercedActiveCategoryIndex)
 
-        val isLibraryEmpty = libraryData.favorites.isEmpty()
+        val isLibraryEmpty = libraryData.mediaCounts.all == 0
+
+        val isMediaFilterEmpty = libraryData.favorites.isEmpty()
 
         val selectionMode = selection.isNotEmpty()
 
@@ -910,6 +956,42 @@ class LibraryViewModel(
                 else -> libraryData.favorites.size
             }
             return LibraryToolbarTitle(title, count)
+        }
+    }
+
+    companion object {
+        internal fun List<LibraryItem>.applyMediaFilter(filter: LibraryMediaFilter): List<LibraryItem> {
+            return when (filter) {
+                LibraryMediaFilter.ALL -> this
+                LibraryMediaFilter.MANGA -> fastFilterNot { it.isEbook }
+                LibraryMediaFilter.BOOKS -> fastFilter { it.isEbook }
+            }
+        }
+
+        internal fun computeEbookProgressPercent(
+            manga: LibraryManga,
+            chapters: List<Chapter>,
+        ): Int {
+            if (!manga.isEbook) return 0
+            if (chapters.isEmpty()) {
+                return if (manga.totalChapters > 0 && manga.readCount > 0) {
+                    ((manga.readCount * 100L) / manga.totalChapters).toInt().coerceIn(0, 100)
+                } else {
+                    0
+                }
+            }
+            if (chapters.all { it.read }) return 100
+            if (chapters.size == 1) {
+                val ch = chapters.first()
+                if (ch.read) return 100
+                return if (manga.ebookFormat.equals("pdf", ignoreCase = true)) {
+                    val frac = EbookLocatorUtils.fromChapterMemo(ch)?.fraction ?: 0.0
+                    (frac * 100.0).roundToInt().coerceIn(0, 100)
+                } else {
+                    (ch.lastPageRead / 100).coerceIn(0, 100)
+                }
+            }
+            return ((chapters.count { it.read } * 100.0) / chapters.size).roundToInt().coerceIn(0, 100)
         }
     }
 }

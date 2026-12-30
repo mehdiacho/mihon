@@ -265,6 +265,33 @@ class ReaderPreferences(
 
     // endregion
 
+    // region Ebook
+
+    val ebookFontFamily: Preference<EbookFontFamily> = preferenceStore.getEnum(
+        "ebook_font_family",
+        EbookFontFamily.SANS,
+    )
+
+    val ebookFontSize: Preference<Int> = preferenceStore.getInt("ebook_font_size", 18)
+
+    val ebookLineHeight: Preference<Float> = preferenceStore.getFloat("ebook_line_height", 1.5f)
+
+    val ebookMargin: Preference<Int> = preferenceStore.getInt("ebook_margin", 20)
+
+    val ebookTextAlign: Preference<EbookTextAlign> = preferenceStore.getEnum(
+        "ebook_text_align",
+        EbookTextAlign.START,
+    )
+
+    val ebookTheme: Preference<EbookTheme> = preferenceStore.getEnum(
+        "ebook_theme",
+        EbookTheme.LIGHT,
+    )
+
+    val ebookPaginated: Preference<Boolean> = preferenceStore.getBoolean("ebook_paginated", true)
+
+    // endregion
+
     enum class FlashColor {
         BLACK,
         WHITE,
@@ -396,7 +423,41 @@ class ReaderPreferences(
         WIDE(MR.strings.dual_page_view_wide),
     }
 
+    enum class EbookFontFamily(val prefValue: String, val label: String, val cssFamily: String) {
+        SANS("sans", "Sans", "system-ui, -apple-system, 'One UI Sans', sans-serif"),
+        SERIF("serif", "Serif", "Georgia, 'Noto Serif', serif"),
+        LITERATA("literata", "Literata", "'Literata', Georgia, 'Noto Serif', serif"),
+        MONO("mono", "Mono", "ui-monospace, 'Roboto Mono', monospace"),
+    }
+
+    enum class EbookTextAlign(val prefValue: String, val label: String, val cssValue: String) {
+        START("start", "Left", "start"),
+        JUSTIFY("justify", "Justify", "justify"),
+    }
+
+    enum class EbookTheme(
+        val prefValue: String,
+        val label: String,
+        val backgroundHex: String,
+        val textHex: String,
+        val secondaryTextHex: String,
+        val linkHex: String,
+        val isDark: Boolean,
+    ) {
+        LIGHT("light", "Light", "#FFFFFF", "#181A1F", "#5F6368", "#1A73E8", false),
+        SEPIA("sepia", "Sepia", "#F4ECD8", "#3B2F23", "#6E5A47", "#8B4513", false),
+        DARK("dark", "Dark", "#14161B", "#E6E8EE", "#9AA0A6", "#8AB4F8", true),
+        OLED("oled", "OLED", "#000000", "#E6E8EE", "#9AA0A6", "#8AB4F8", true),
+    }
+
     companion object {
+        const val EBOOK_FONT_SIZE_MIN = 12
+        const val EBOOK_FONT_SIZE_MAX = 36
+        const val EBOOK_LINE_HEIGHT_MIN = 1.1f
+        const val EBOOK_LINE_HEIGHT_MAX = 2.2f
+        const val EBOOK_MARGIN_MIN = 8
+        const val EBOOK_MARGIN_MAX = 48
+
         const val WEBTOON_PADDING_MIN = 0
         const val WEBTOON_PADDING_MAX = 25
 

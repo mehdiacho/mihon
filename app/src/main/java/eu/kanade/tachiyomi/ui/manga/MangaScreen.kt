@@ -47,6 +47,8 @@ import eu.kanade.tachiyomi.ui.home.HomeScreen
 import eu.kanade.tachiyomi.ui.manga.notes.MangaNotesScreen
 import eu.kanade.tachiyomi.ui.manga.track.TrackInfoDialogHomeScreen
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
+import eu.kanade.tachiyomi.ui.reader.ebook.EbookLocatorUtils
+import eu.kanade.tachiyomi.ui.reader.ebook.EbookReaderActivity
 import eu.kanade.tachiyomi.ui.setting.SettingsScreen
 import eu.kanade.tachiyomi.ui.webview.WebViewScreen
 import eu.kanade.tachiyomi.util.system.copyToClipboard
@@ -56,6 +58,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
+import mihon.core.ebook.EbookLocator
+import mihon.core.ebook.PdfLocator
+import mihon.core.ebook.TocEntry
 import mihon.feature.migration.config.MigrationConfigScreen
 import mihon.feature.migration.dialog.MigrateMangaDialog
 import tachiyomi.core.common.util.system.logcat
@@ -117,7 +122,7 @@ class MangaScreen(
             chapterSwipeStartAction = viewModel.chapterSwipeStartAction,
             chapterSwipeEndAction = viewModel.chapterSwipeEndAction,
             navigateUp = navigator::pop,
-            onChapterClicked = { openChapter(context, it) },
+            onChapterClicked = { openChapter(context, it, successState.manga.isEbook) },
             onDownloadChapter = viewModel::runChapterDownloadActions.takeIf { !successState.source.isLocalOrStub() },
             downloadProgressProvider = viewModel::getDownloadProgress,
             onAddToLibraryClicked = {
@@ -152,7 +157,11 @@ class MangaScreen(
             onTagSearch = { scope.launch { performGenreSearch(navigator, it, viewModel.source!!) } },
             onFilterButtonClicked = viewModel::showSettingsDialog,
             onRefresh = viewModel::fetchAllFromSource,
-            onContinueReading = { continueReading(context, viewModel.getNextUnreadChapter()) },
+            onContinueReading = {
+                val targetChapter = viewModel.getNextUnreadChapter()
+                    ?: if (successState.manga.isEbook) successState.chapters.firstOrNull()?.chapter else null
+                continueReading(context, targetChapter, successState.manga.isEbook)
+            },
             onSearch = { query, global -> scope.launch { performSearch(navigator, query, global) } },
             onCoverClicked = viewModel::showCoverDialog,
             onShareClicked = { shareManga(context, viewModel.manga, viewModel.source) }.takeIf { isHttpSource },
@@ -167,6 +176,31 @@ class MangaScreen(
             onEditNotesClicked = { navigator.push(MangaNotesScreen(manga = successState.manga)) },
             coverBlurred = coverBlurred,
             onToggleCoverBlur = { blur -> viewModel.setCoverBlurred(successState.manga, blur) },
+            onToggleEbookComicMode = viewModel::toggleEbookComicMode,
+            onTocEntryClicked = { entry ->
+                val targetChapter = viewModel.getNextUnreadChapter() ?: successState.chapters.firstOrNull()?.chapter
+                if (targetChapter != null) {
+                    val idx = entry.spineIndex ?: 0
+                    val isPdf = successState.manga.ebookFormat.equals("pdf", ignoreCase = true)
+                    val locatorJson = if (isPdf) {
+                        EbookLocatorUtils.serializePdfLocator(PdfLocator(page = idx, quote = ""))
+                    } else {
+                        EbookLocatorUtils.serializeEbookLocator(
+                            EbookLocator(
+                                spineIndex = idx,
+                                elementId = entry.anchor,
+                                charOffset = 0,
+                                fraction = 0.0,
+                            ),
+                        )
+                    }
+                    openEbookAtLocator(context, targetChapter.id, locatorJson)
+                }
+            },
+            onEbookBookmarkClicked = { bm -> openEbookAtLocator(context, bm.chapterId, bm.locator) },
+            onDeleteEbookBookmark = viewModel::deleteEbookBookmark,
+            onEbookAnnotationClicked = { ann -> openEbookAtLocator(context, ann.chapterId, ann.locatorStart) },
+            onDeleteEbookAnnotation = viewModel::deleteEbookAnnotation,
             onMultiBookmarkClicked = viewModel::bookmarkChapters,
             onMultiMarkAsReadClicked = viewModel::markChaptersRead,
             onMarkPreviousAsReadClicked = viewModel::markPreviousChapterRead,
@@ -305,12 +339,21 @@ class MangaScreen(
         }
     }
 
-    private fun continueReading(context: Context, unreadChapter: Chapter?) {
-        if (unreadChapter != null) openChapter(context, unreadChapter)
+    private fun continueReading(context: Context, unreadChapter: Chapter?, isEbook: Boolean) {
+        if (unreadChapter != null) openChapter(context, unreadChapter, isEbook)
     }
 
-    private fun openChapter(context: Context, chapter: Chapter) {
-        context.startActivity(ReaderActivity.newIntent(context, chapter.mangaId, chapter.id))
+    private fun openChapter(context: Context, chapter: Chapter, isEbook: Boolean) {
+        val intent = if (isEbook) {
+            EbookReaderActivity.newIntent(context, chapter.mangaId, chapter.id)
+        } else {
+            ReaderActivity.newIntent(context, chapter.mangaId, chapter.id)
+        }
+        context.startActivity(intent)
+    }
+
+    private fun openEbookAtLocator(context: Context, chapterId: Long, locatorJson: String) {
+        context.startActivity(EbookReaderActivity.newIntent(context, mangaId, chapterId, locatorJson))
     }
 
     private fun getMangaUrl(manga_: Manga?, source_: Source?): String? {

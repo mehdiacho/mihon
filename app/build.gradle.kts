@@ -78,6 +78,12 @@ android {
         val debug = getByName("debug") {
             applicationIdSuffix = ".dev"
             isPseudoLocalesEnabled = true
+
+            manifestPlaceholders["tachimanaMigrateHost"] = "migrate-dev"
+            manifestPlaceholders["tachimanaLinkHost"] = "link-dev"
+            buildConfigField("String", "TACHIMANA_VARIANT_ID", "\"dev\"")
+            buildConfigField("String", "TACHIMANA_MIGRATE_HOST", "\"migrate-dev\"")
+            buildConfigField("String", "TACHIMANA_LINK_HOST", "\"link-dev\"")
         }
         val release = getByName("release") {
             isMinifyEnabled = true
@@ -88,6 +94,12 @@ android {
             isProfileable = true
 
             proguardFiles("proguard-android-optimize.txt", "proguard-rules.pro")
+
+            manifestPlaceholders["tachimanaMigrateHost"] = "migrate"
+            manifestPlaceholders["tachimanaLinkHost"] = "link-release"
+            buildConfigField("String", "TACHIMANA_VARIANT_ID", "\"release\"")
+            buildConfigField("String", "TACHIMANA_MIGRATE_HOST", "\"migrate\"")
+            buildConfigField("String", "TACHIMANA_LINK_HOST", "\"link-release\"")
         }
 
         val commonMatchingFallbacks = listOf(release.name)
@@ -98,6 +110,12 @@ android {
             applicationIdSuffix = ".foss"
 
             matchingFallbacks.addAll(commonMatchingFallbacks)
+
+            manifestPlaceholders["tachimanaMigrateHost"] = "migrate-foss"
+            manifestPlaceholders["tachimanaLinkHost"] = "link-foss"
+            buildConfigField("String", "TACHIMANA_VARIANT_ID", "\"foss\"")
+            buildConfigField("String", "TACHIMANA_MIGRATE_HOST", "\"migrate-foss\"")
+            buildConfigField("String", "TACHIMANA_LINK_HOST", "\"link-foss\"")
         }
         create("nightly") {
             initWith(release)
@@ -105,6 +123,12 @@ android {
             applicationIdSuffix = ".debug"
 
             matchingFallbacks.addAll(commonMatchingFallbacks)
+
+            manifestPlaceholders["tachimanaMigrateHost"] = "migrate-debug"
+            manifestPlaceholders["tachimanaLinkHost"] = "link-debug"
+            buildConfigField("String", "TACHIMANA_VARIANT_ID", "\"debug\"")
+            buildConfigField("String", "TACHIMANA_MIGRATE_HOST", "\"migrate-debug\"")
+            buildConfigField("String", "TACHIMANA_LINK_HOST", "\"link-debug\"")
         }
         // Personal daily-driver build. Installs alongside upstream stable (app.mihon)
         // and preview (app.mihon.debug) instead of replacing either, and picks up the
@@ -124,6 +148,12 @@ android {
             // anyone could pass by accident, and this build must never offer to
             // "update" itself to an upstream APK it is not signed with.
             buildConfigField("boolean", "UPDATER_ENABLED", "false")
+
+            manifestPlaceholders["tachimanaMigrateHost"] = "migrate-custom"
+            manifestPlaceholders["tachimanaLinkHost"] = "link-custom"
+            buildConfigField("String", "TACHIMANA_VARIANT_ID", "\"custom\"")
+            buildConfigField("String", "TACHIMANA_MIGRATE_HOST", "\"migrate-custom\"")
+            buildConfigField("String", "TACHIMANA_LINK_HOST", "\"link-custom\"")
         }
         // custom without R8, for the edit-install loop on the phone. It has its own
         // applicationId: installed over custom, the unminified host made custom crash in
@@ -141,6 +171,12 @@ android {
 
             applicationIdSuffix = ".customdev"
             versionNameSuffix = "-customdev"
+
+            manifestPlaceholders["tachimanaMigrateHost"] = "migrate-customdev"
+            manifestPlaceholders["tachimanaLinkHost"] = "link-customdev"
+            buildConfigField("String", "TACHIMANA_VARIANT_ID", "\"customdev\"")
+            buildConfigField("String", "TACHIMANA_MIGRATE_HOST", "\"migrate-customdev\"")
+            buildConfigField("String", "TACHIMANA_LINK_HOST", "\"link-customdev\"")
         }
         // Same app as custom, with its own applicationId so it can hold a
         // different library. custom carries a small library kept for exercising
@@ -156,6 +192,12 @@ android {
             matchingFallbacks.addAll(commonMatchingFallbacks)
 
             buildConfigField("boolean", "UPDATER_ENABLED", "false")
+
+            manifestPlaceholders["tachimanaMigrateHost"] = "migrate-temp"
+            manifestPlaceholders["tachimanaLinkHost"] = "link-temp"
+            buildConfigField("String", "TACHIMANA_VARIANT_ID", "\"temp\"")
+            buildConfigField("String", "TACHIMANA_MIGRATE_HOST", "\"migrate-temp\"")
+            buildConfigField("String", "TACHIMANA_LINK_HOST", "\"link-temp\"")
         }
         create("benchmark") {
             initWith(release)
@@ -164,6 +206,12 @@ android {
             applicationIdSuffix = ".benchmark"
 
             matchingFallbacks.addAll(commonMatchingFallbacks)
+
+            manifestPlaceholders["tachimanaMigrateHost"] = "migrate-benchmark"
+            manifestPlaceholders["tachimanaLinkHost"] = "link-benchmark"
+            buildConfigField("String", "TACHIMANA_VARIANT_ID", "\"benchmark\"")
+            buildConfigField("String", "TACHIMANA_MIGRATE_HOST", "\"migrate-benchmark\"")
+            buildConfigField("String", "TACHIMANA_LINK_HOST", "\"link-benchmark\"")
         }
 
         if (Config.includeTelemetry) {
@@ -268,6 +316,10 @@ baselineProfile {
     mergeIntoMain = true
 }
 
+configurations.configureEach {
+    exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+}
+
 dependencies {
     baselineProfile(projects.baselineProfile)
 
@@ -277,6 +329,9 @@ dependencies {
     implementation(projects.icons.simpleIcons)
     implementation(projects.core.archive)
     implementation(projects.core.common)
+    implementation(projects.core.ebook) {
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+    }
     implementation(projects.core.metro)
     implementation(projects.coreMetadata)
     implementation(projects.sourceApi)
@@ -336,8 +391,11 @@ dependencies {
     // Data serialization (JSON, protobuf, xml)
     implementation(libs.bundles.serialization)
 
-    // HTML parser
+    // HTML parser & PDF
     implementation(libs.jsoup)
+    implementation(libs.pdfbox.android) {
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+    }
 
     // Disk
     implementation(libs.unifile)

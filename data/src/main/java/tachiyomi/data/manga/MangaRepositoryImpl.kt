@@ -12,6 +12,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import logcat.LogPriority
 import tachiyomi.core.common.util.lang.toLong
 import tachiyomi.core.common.util.system.logcat
@@ -198,6 +201,7 @@ class MangaRepositoryImpl(
     override suspend fun insertNetworkManga(manga: List<Manga>): List<Manga> {
         return database.transactionWithResult {
             manga.map {
+                val (resolvedMediaType, resolvedFormat) = resolveMediaFromMemo(it.mediaType, it.ebookFormat, it.memo)
                 database.mangaQueries.insertNetworkManga(
                     sourceId = it.source,
                     remoteUrl = it.url,
@@ -218,6 +222,8 @@ class MangaRepositoryImpl(
                     stateCoverLastModified = it.coverLastModified,
                     remoteUpdateStrategy = it.updateStrategy,
                     remoteMemo = it.memo,
+                    mediaType = resolvedMediaType,
+                    ebookFormat = resolvedFormat,
                     updateTitle = it.title.isNotBlank(),
                     updateCover = !it.thumbnailUrl.isNullOrBlank(),
                     updateDetails = it.initialized,
@@ -230,6 +236,7 @@ class MangaRepositoryImpl(
 
     override suspend fun updateRemote(update: MangaRemoteUpdate): Boolean {
         return try {
+            val (resolvedMediaType, resolvedFormat) = resolveRemoteMedia(update)
             database.mangaQueries.updateRemote(
                 remoteArtist = update.artist,
                 remoteAuthor = update.author,
@@ -242,6 +249,8 @@ class MangaRepositoryImpl(
                 stateCoverLastModified = update.coverLastModified,
                 remoteUpdateStrategy = update.updateStrategy,
                 remoteMemo = update.memo,
+                mediaType = resolvedMediaType,
+                ebookFormat = resolvedFormat,
                 id = update.id,
             )
             true
@@ -264,6 +273,9 @@ class MangaRepositoryImpl(
                         userReaderFlags = viewerFlags,
                         userChapterFlags = chapterFlags,
                         stateCoverLastModified = coverLastModified,
+                        mediaType = mediaType,
+                        ebookFormatSet = isSet(::ebookFormat),
+                        ebookFormat = ebookFormat,
                         id = id,
                         userNotes = notes,
                     )
@@ -271,4 +283,34 @@ class MangaRepositoryImpl(
             }
         }
     }
+
+    private fun resolveMediaFromMemo(
+        mediaType: Long,
+        ebookFormat: String?,
+        memo: JsonObject,
+    ): Pair<Long, String?> {
+        if (mediaType != Manga.MEDIA_TYPE_MANGA) {
+            return mediaType to (ebookFormat ?: memoStr(memo, "ebookFormat"))
+        }
+        val memoMedia = memoStr(memo, "mediaType")
+        return if (memoMedia == "ebook") {
+            Manga.MEDIA_TYPE_EBOOK to (ebookFormat ?: memoStr(memo, "ebookFormat"))
+        } else {
+            Manga.MEDIA_TYPE_MANGA to ebookFormat
+        }
+    }
+
+    private fun resolveRemoteMedia(update: MangaRemoteUpdate): Pair<Long?, String?> {
+        if (update.mediaType != null) {
+            return update.mediaType to (update.ebookFormat ?: memoStr(update.memo, "ebookFormat"))
+        }
+        return when (memoStr(update.memo, "mediaType")) {
+            "ebook" -> Manga.MEDIA_TYPE_EBOOK to (update.ebookFormat ?: memoStr(update.memo, "ebookFormat"))
+            "manga" -> Manga.MEDIA_TYPE_MANGA to update.ebookFormat
+            else -> null to update.ebookFormat
+        }
+    }
+
+    private fun memoStr(memo: JsonObject, key: String): String? =
+        (memo[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 }

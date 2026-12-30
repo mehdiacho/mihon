@@ -32,6 +32,9 @@ object ChangeKind {
     const val CHAPTER_BOOKMARK = "chapter.bookmark"
     const val HISTORY_READ = "history.read"
     const val MANGA_VIEWER = "manga.viewer"
+    const val EBOOK_PROGRESS = "ebook.progress"
+    const val EBOOK_BOOKMARK = "ebook.bookmark"
+    const val EBOOK_ANNOTATION = "ebook.annotation"
 
     val KNOWN = setOf(
         MANGA_LIBRARY,
@@ -43,6 +46,9 @@ object ChangeKind {
         CHAPTER_BOOKMARK,
         HISTORY_READ,
         MANGA_VIEWER,
+        EBOOK_PROGRESS,
+        EBOOK_BOOKMARK,
+        EBOOK_ANNOTATION,
     )
 }
 

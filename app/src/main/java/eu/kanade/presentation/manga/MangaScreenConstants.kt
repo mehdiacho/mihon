@@ -30,6 +30,9 @@ enum class MangaScreenItem {
     INFO_BOX,
     ACTION_ROW,
     DESCRIPTION_WITH_TAG,
+    BOOK_META,
+    BOOK_TABS,
+    BOOK_STUDY_ROW,
     CHAPTER_HEADER,
     CHAPTER,
 }

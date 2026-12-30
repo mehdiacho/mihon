@@ -45,6 +45,8 @@ import eu.kanade.tachiyomi.data.track.EnhancedTracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.ui.library.CoverBlurRules
+import eu.kanade.tachiyomi.ui.reader.ebook.EbookChapterResolver
+import eu.kanade.tachiyomi.ui.reader.ebook.EbookLocatorUtils
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.chapter.getNextUnread
 import eu.kanade.tachiyomi.util.removeCovers
@@ -74,7 +76,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import logcat.LogPriority
+import mihon.core.ebook.EbookFormat
+import mihon.core.ebook.EbookParser
+import mihon.core.ebook.PdfParser
+import mihon.core.ebook.TocEntry
 import mihon.core.metro.AppCoroutineScope
 import mihon.data.lansync.DeviceHoldingsStore
 import mihon.data.remote.RemoteIndex
@@ -98,18 +106,28 @@ import tachiyomi.domain.chapter.model.NoChaptersException
 import tachiyomi.domain.chapter.service.calculateChapterGap
 import tachiyomi.domain.chapter.service.getChapterSort
 import tachiyomi.domain.chapter.service.missingChaptersCount
+import tachiyomi.domain.ebook.interactor.DeleteEbookAnnotation
+import tachiyomi.domain.ebook.interactor.DeleteEbookBookmark
+import tachiyomi.domain.ebook.interactor.GetEbookAnnotations
+import tachiyomi.domain.ebook.interactor.GetEbookBookmarks
+import tachiyomi.domain.ebook.model.EbookAnnotation
+import tachiyomi.domain.ebook.model.EbookBookmark
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.interactor.GetDuplicateLibraryManga
 import tachiyomi.domain.manga.interactor.GetMangaWithChapters
 import tachiyomi.domain.manga.interactor.SetMangaChapterFlags
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaRemoteUpdate
+import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.model.MangaWithChapterCount
 import tachiyomi.domain.manga.model.applyFilter
+import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.i18n.MR
 import tachiyomi.source.local.isLocal
 import kotlin.math.floor
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
 
 @AssistedInject
@@ -147,6 +165,12 @@ class MangaViewModel(
     private val refreshTracks: RefreshTracks,
     private val coverCache: CoverCache,
     private val coverBlurRules: CoverBlurRules,
+    private val mangaRepository: MangaRepository,
+    private val getEbookBookmarks: GetEbookBookmarks,
+    private val getEbookAnnotations: GetEbookAnnotations,
+    private val deleteEbookBookmark: DeleteEbookBookmark,
+    private val deleteEbookAnnotation: DeleteEbookAnnotation,
+    private val ebookChapterResolver: EbookChapterResolver,
 ) : ViewModel() {
 
     private val subscriberGate = SubscriberGate()
@@ -275,19 +299,38 @@ class MangaViewModel(
         .distinctUntilChanged()
         .onStart { emit(0 to false) }
 
+    private val ebookMetaInfo = MutableStateFlow<EbookMetaInfo?>(null)
+
+    private val ebookStudyData = combine(
+        getEbookBookmarks.subscribeByMangaId(mangaId)
+            .catch { logcat(LogPriority.ERROR, it) }
+            .onStart { emit(emptyList()) },
+        getEbookAnnotations.subscribeByMangaId(mangaId)
+            .catch { logcat(LogPriority.ERROR, it) }
+            .onStart { emit(emptyList()) },
+        ebookMetaInfo,
+        ::Triple,
+    )
+
     val state: StateFlow<State> = combine(
         mangaAndChapters,
         scanlators,
         trackers,
         combine(selectedChapterIds, queuedDownloadStates.pausedWhileUnsubscribed(), ::Pair),
-        combine(dialog, isRefreshingData, ::Pair),
+        combine(combine(dialog, isRefreshingData, ::Pair), ebookStudyData, ::Pair),
     ) {
             mangaAndChapters,
             (availableScanlators, excludedScanlators),
             (trackingCount, hasLoggedInTrackers),
             (selectedIds, downloads),
-            (dialog, isRefreshingData),
+            (dialogPair, studyTriple),
         ->
+        val (dialog, isRefreshingData) = dialogPair
+        val (bookmarks, annotations, metaInfo) = studyTriple
+        val activeBookmarks = bookmarks.filter { !it.isDeleted }
+        val activeAnnotations = annotations.filter { !it.isDeleted }
+        val primaryChapterId = mangaAndChapters.chapters.firstOrNull()?.id
+        val matchingMeta = metaInfo?.takeIf { it.chapterId == primaryChapterId }
         State.Success(
             manga = mangaAndChapters.manga,
             source = mangaAndChapters.source,
@@ -308,6 +351,10 @@ class MangaViewModel(
             isRefreshingData = isRefreshingData,
             dialog = dialog,
             hideMissingChapters = hideMissingChapters,
+            ebookBookmarks = activeBookmarks,
+            ebookAnnotations = activeAnnotations,
+            ebookToc = matchingMeta?.toc.orEmpty(),
+            ebookFileSizeBytes = matchingMeta?.fileSizeBytes,
         )
     }
         // Composition would otherwise build these on first read, on the main thread, for every new state
@@ -355,6 +402,37 @@ class MangaViewModel(
                 )
                 isRefreshingData.value = false
             }
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            mangaAndChapters
+                .map { Triple(it.manga, it.source, it.chapters.firstOrNull()?.chapter) }
+                .distinctUntilChanged { a, b ->
+                    a.first.isEbook == b.first.isEbook && a.third?.id == b.third?.id
+                }
+                .collect { (manga, source, chapter) ->
+                    if (!manga.isEbook || chapter == null) {
+                        ebookMetaInfo.value = null
+                        return@collect
+                    }
+                    runCatching {
+                        val resolved = ebookChapterResolver.resolve(manga, chapter, source) ?: return@runCatching
+                        resolved.use { book ->
+                            if (book.format == EbookFormat.PDF) {
+                                PdfParser.init(context.applicationContext)
+                            }
+                            val bytes = book.readBoundedBytes()
+                            val doc = EbookParser.parse(bytes, book.format, fallbackTitle = manga.title)
+                            ebookMetaInfo.value = EbookMetaInfo(
+                                chapterId = chapter.id,
+                                toc = doc.toc,
+                                fileSizeBytes = book.fileSizeBytes,
+                            )
+                        }
+                    }.onFailure {
+                        logcat(LogPriority.WARN, it) { "Failed to load book ToC for ${manga.title}" }
+                    }
+                }
         }
     }
 
@@ -1189,6 +1267,68 @@ class MangaViewModel(
         }
     }
 
+    fun toggleEbookComicMode() {
+        val current = successState?.manga ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val targetIsEbook = !current.isEbook
+            val targetMediaType = if (targetIsEbook) Manga.MEDIA_TYPE_EBOOK else Manga.MEDIA_TYPE_MANGA
+            val targetFormat = if (targetIsEbook) "epub" else null
+            val nextMemoMap = current.memo.toMutableMap()
+            nextMemoMap["mediaTypeOverride"] = JsonPrimitive("true")
+            nextMemoMap["mediaType"] = JsonPrimitive(if (targetIsEbook) "ebook" else "manga")
+            if (targetFormat != null) {
+                nextMemoMap["ebookFormat"] = JsonPrimitive(targetFormat)
+            } else {
+                nextMemoMap.remove("ebookFormat")
+            }
+            val nextMemo = JsonObject(nextMemoMap)
+            mangaRepository.updateRemote(
+                MangaRemoteUpdate(
+                    id = current.id,
+                    title = current.title,
+                    author = current.author,
+                    artist = current.artist,
+                    description = current.description,
+                    genre = current.genre,
+                    status = current.status,
+                    thumbnailUrl = current.thumbnailUrl,
+                    updateStrategy = current.updateStrategy,
+                    memo = nextMemo,
+                    initialized = current.initialized,
+                    coverLastModified = current.coverLastModified,
+                    mediaType = targetMediaType,
+                    ebookFormat = targetFormat,
+                ),
+            )
+            updateManga.await(
+                MangaUpdate(current.id) {
+                    mediaType = targetMediaType
+                    ebookFormat = targetFormat
+                },
+            )
+            val msg = if (targetIsEbook) "Switched to Ebook mode" else "Switched to Comic mode"
+            snackbarHostState.showSnackbar(message = msg)
+        }
+    }
+
+    fun deleteEbookBookmark(bookmark: EbookBookmark) {
+        viewModelScope.launch(Dispatchers.IO) {
+            deleteEbookBookmark.await(bookmark.chapterId, bookmark.locator)
+        }
+    }
+
+    fun deleteEbookAnnotation(annotation: EbookAnnotation) {
+        viewModelScope.launch(Dispatchers.IO) {
+            deleteEbookAnnotation.await(annotation.syncUuid)
+        }
+    }
+
+    private data class EbookMetaInfo(
+        val chapterId: Long,
+        val toc: List<TocEntry>,
+        val fileSizeBytes: Long?,
+    )
+
     private data class MangaAndChapters(val manga: Manga, val source: Source, val chapters: List<ChapterList.Item>)
 
     sealed interface State {
@@ -1208,7 +1348,28 @@ class MangaViewModel(
             val isRefreshingData: Boolean = false,
             val dialog: Dialog? = null,
             val hideMissingChapters: Boolean = false,
+            val ebookBookmarks: List<EbookBookmark> = emptyList(),
+            val ebookAnnotations: List<EbookAnnotation> = emptyList(),
+            val ebookToc: List<TocEntry> = emptyList(),
+            val ebookFileSizeBytes: Long? = null,
         ) : State {
+            val isEpubBook: Boolean by lazy {
+                manga.ebookFormat.equals("epub", ignoreCase = true) ||
+                    manga.url.endsWith(".epub", ignoreCase = true) ||
+                    chapters.any { it.chapter.url.endsWith(".epub", ignoreCase = true) }
+            }
+
+            val ebookProgressPercent: Int by lazy {
+                if (!manga.isEbook || chapters.isEmpty()) return@lazy 0
+                val ch = chapters.firstOrNull()?.chapter ?: return@lazy 0
+                if (ch.read) return@lazy 100
+                if (manga.ebookFormat.equals("pdf", ignoreCase = true)) {
+                    val frac = EbookLocatorUtils.fromChapterMemo(ch)?.fraction ?: 0.0
+                    (frac * 100.0).roundToInt().coerceIn(0, 100)
+                } else {
+                    (ch.lastPageRead / 100).coerceIn(0, 100)
+                }
+            }
             val processedChapters by lazy {
                 chapters.applyFilters(manga).toList()
             }

@@ -115,4 +115,90 @@ class LanSyncLinkTest {
             assertNull(LanSyncLink.parseInvite(it), it)
         }
     }
+
+    @Test
+    fun `isMigrateHost and isLinkHost match shared and variant hosts only`() {
+        assertTrue(LanSyncLink.isMigrateHost("migrate"))
+        assertTrue(LanSyncLink.isMigrateHost("migrate-custom"))
+        assertTrue(LanSyncLink.isMigrateHost("migrate-temp"))
+        assertTrue(LanSyncLink.isMigrateHost("MIGRATE-CUSTOMDEV"))
+        assertFalse(LanSyncLink.isMigrateHost("link"))
+        assertFalse(LanSyncLink.isMigrateHost("migrated"))
+        assertFalse(LanSyncLink.isMigrateHost(""))
+        assertFalse(LanSyncLink.isMigrateHost(null))
+
+        assertTrue(LanSyncLink.isLinkHost("link"))
+        assertTrue(LanSyncLink.isLinkHost("link-custom"))
+        assertTrue(LanSyncLink.isLinkHost("link-temp"))
+        assertTrue(LanSyncLink.isLinkHost("LINK-DEV"))
+        assertFalse(LanSyncLink.isLinkHost("migrate"))
+        assertFalse(LanSyncLink.isLinkHost("linked"))
+        assertFalse(LanSyncLink.isLinkHost(""))
+        assertFalse(LanSyncLink.isLinkHost(null))
+    }
+
+    @Test
+    fun `baseUrl brackets IPv6 addresses without double-bracketing`() {
+        assertEquals("http://192.168.0.10:27193", LanSyncLink.baseUrl("192.168.0.10", 27193))
+        assertEquals("http://127.0.0.1:27194", LanSyncLink.baseUrl("127.0.0.1", 27194))
+        assertEquals("http://[::1]:27193", LanSyncLink.baseUrl("::1", 27193))
+        assertEquals("http://[::1]:27193", LanSyncLink.baseUrl("[::1]", 27193))
+        assertEquals("http://[fe80::1]:27195", LanSyncLink.baseUrl("fe80::1", 27195))
+    }
+
+    @Test
+    fun `toMigrateUri and parseMigrateInvite handle variant hosts and IPv6`() {
+        val ipv4Invite = LanSyncLink.Invite("127.0.0.1", 27194, null, null, null, "123456")
+        val customUri = ipv4Invite.toMigrateUri("migrate-custom")
+        assertEquals("tachimana://migrate-custom?h=127.0.0.1%3A27194&c=123456", customUri)
+        assertEquals(ipv4Invite, LanSyncLink.parseMigrateInvite(customUri))
+
+        val tempUri = ipv4Invite.toMigrateUri("migrate-temp")
+        assertTrue(tempUri.startsWith("tachimana://migrate-temp?"))
+        assertEquals(ipv4Invite, LanSyncLink.parseMigrateInvite(tempUri))
+
+        val defaultUri = ipv4Invite.toMigrateUri()
+        assertTrue(defaultUri.startsWith("tachimana://migrate?"))
+        assertEquals(ipv4Invite, LanSyncLink.parseMigrateInvite(defaultUri))
+
+        val ipv6Invite = LanSyncLink.Invite("::1", 27193, null, null, null, "654321")
+        val ipv6Uri = ipv6Invite.toMigrateUri("migrate-temp")
+        assertEquals("tachimana://migrate-temp?h=%5B%3A%3A1%5D%3A27193&c=654321", ipv6Uri)
+        assertEquals(ipv6Invite, LanSyncLink.parseMigrateInvite(ipv6Uri))
+
+        // Link invites also parse via parseMigrateInvite, while non-link/migrate hosts are rejected
+        assertEquals(
+            LanSyncLink.Invite("192.168.0.5", 27193, null, null, null, "000111"),
+            LanSyncLink.parseMigrateInvite("tachimana://link-temp?h=192.168.0.5:27193&c=000111"),
+        )
+        assertNull(LanSyncLink.parseInvite("tachimana://migrate-custom?h=127.0.0.1:27193&c=123456"))
+        assertNull(LanSyncLink.parseMigrateInvite("tachimana://migrated?h=127.0.0.1:27193&c=123456"))
+        assertNull(LanSyncLink.parseMigrateInvite("tachimana://other?h=127.0.0.1:27193&c=123456"))
+    }
+
+    @Test
+    fun `LinkResponse preserves platform when present and omits when null`() {
+        val json = Json {
+            encodeDefaults = true
+            explicitNulls = false
+            ignoreUnknownKeys = true
+        }
+        val androidAnswer = LanSyncLink.LinkResponse(
+            deviceId = "phone-1",
+            deviceName = "Galaxy",
+            profileId = "p-1",
+            profileName = "Main",
+            key = "k-1",
+            platform = LanSyncLink.PLATFORM_ANDROID,
+        )
+        val encoded = json.encodeToString(androidAnswer)
+        assertTrue("\"platform\":\"android\"" in encoded)
+        assertEquals(androidAnswer, json.decodeFromString<LanSyncLink.LinkResponse>(encoded))
+
+        val legacyJson =
+            """{"deviceId":"pc-1","deviceName":"Desk",""" +
+                """"profileId":"p-1","profileName":"Main","key":"k-2"}"""
+        assertNull(json.decodeFromString<LanSyncLink.LinkResponse>(legacyJson).platform)
+        assertFalse("platform" in json.encodeToString(LanSyncLink.LinkResponse("d", "Phone", "p", "Main")))
+    }
 }

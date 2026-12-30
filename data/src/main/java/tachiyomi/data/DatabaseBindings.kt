@@ -88,6 +88,16 @@ object DatabaseBindings {
                 start_dateAdapter = InstantColumnAdapter,
                 finish_dateAdapter = InstantColumnAdapter,
             ),
+            ebook_bookmarkAdapter = Ebook_bookmark.Adapter(
+                created_atAdapter = InstantColumnAdapter,
+                modified_atAdapter = InstantColumnAdapter,
+                deleted_atAdapter = InstantColumnAdapter,
+            ),
+            ebook_annotationAdapter = Ebook_annotation.Adapter(
+                created_atAdapter = InstantColumnAdapter,
+                modified_atAdapter = InstantColumnAdapter,
+                deleted_atAdapter = InstantColumnAdapter,
+            ),
         )
     }
 }

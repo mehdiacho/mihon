@@ -41,6 +41,7 @@ fun LibraryToolbar(
     scrollBehavior: TopAppBarScrollBehavior?,
     /** Blur or unblur the selected covers; null while the privacy blur is off. */
     onClickCoverBlur: ((Boolean) -> Unit)? = null,
+    useOneUi9CollapsibleHeader: Boolean = false,
 ) = when {
     selectedCount > 0 -> LibrarySelectionToolbar(
         selectedCount = selectedCount,
@@ -59,6 +60,7 @@ fun LibraryToolbar(
         onClickGlobalUpdate = onClickGlobalUpdate,
         onClickOpenRandomManga = onClickOpenRandomManga,
         scrollBehavior = scrollBehavior,
+        useOneUi9CollapsibleHeader = useOneUi9CollapsibleHeader,
     )
 }
 
@@ -73,6 +75,7 @@ private fun LibraryRegularToolbar(
     onClickGlobalUpdate: () -> Unit,
     onClickOpenRandomManga: () -> Unit,
     scrollBehavior: TopAppBarScrollBehavior?,
+    useOneUi9CollapsibleHeader: Boolean = false,
 ) {
     val pillAlpha = if (isSystemInDarkTheme()) 0.12f else 0.08f
     SearchToolbar(
@@ -121,6 +124,7 @@ private fun LibraryRegularToolbar(
             )
         },
         scrollBehavior = scrollBehavior,
+        useOneUi9CollapsibleHeader = useOneUi9CollapsibleHeader,
     )
 }
 

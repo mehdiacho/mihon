@@ -8,6 +8,8 @@ import androidx.compose.animation.graphics.vector.AnimatedImageVector
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +44,7 @@ import eu.kanade.tachiyomi.ui.home.HomeScreen
 import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
+import eu.kanade.tachiyomi.ui.reader.ebook.EbookReaderActivity
 import eu.kanade.tachiyomi.util.system.workManager
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
@@ -60,6 +63,7 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.screens.EmptyScreen
 import tachiyomi.presentation.core.screens.EmptyScreenAction
 import tachiyomi.presentation.core.screens.LoadingScreen
+import tachiyomi.presentation.core.theme.LocalIsOneUi9
 import tachiyomi.source.local.isLocal
 
 data object LibraryTab : Tab {
@@ -92,6 +96,13 @@ data object LibraryTab : Tab {
         val state by viewModel.state.collectAsStateWithLifecycle()
 
         val snackbarHostState = remember { SnackbarHostState() }
+        val isOneUi9 = LocalIsOneUi9.current
+        val topBarState = rememberTopAppBarState()
+        val topBarScrollBehavior = if (isOneUi9) {
+            TopAppBarDefaults.exitUntilCollapsedScrollBehavior(topBarState)
+        } else {
+            TopAppBarDefaults.pinnedScrollBehavior(topBarState)
+        }
 
         val onClickRefresh: suspend (Category?) -> Boolean = { category ->
             val started = LibraryUpdateWorker.startNow(context.workManager, category)
@@ -107,6 +118,7 @@ data object LibraryTab : Tab {
         }
 
         Scaffold(
+            topBarScrollBehavior = topBarScrollBehavior,
             topBar = { scrollBehavior ->
                 val title = state.getToolbarTitle(
                     defaultTitle = stringResource(MR.strings.label_library),
@@ -138,8 +150,9 @@ data object LibraryTab : Tab {
                     },
                     searchQuery = state.searchQuery,
                     onSearchQueryChange = viewModel::search,
-                    // For scroll overlay when no tab
-                    scrollBehavior = scrollBehavior.takeIf { !state.showCategoryTabs },
+                    // For scroll overlay when no tab, or collapsible One UI 9 header
+                    scrollBehavior = scrollBehavior.takeIf { isOneUi9 || !state.showCategoryTabs },
+                    useOneUi9CollapsibleHeader = isOneUi9,
                 )
             },
             bottomBar = {
@@ -193,9 +206,12 @@ data object LibraryTab : Tab {
                             scope.launch {
                                 val chapter = viewModel.getNextUnreadChapter(it.manga)
                                 if (chapter != null) {
-                                    context.startActivity(
-                                        ReaderActivity.newIntent(context, chapter.mangaId, chapter.id),
-                                    )
+                                    val intent = if (it.manga.isEbook) {
+                                        EbookReaderActivity.newIntent(context, chapter.mangaId, chapter.id)
+                                    } else {
+                                        ReaderActivity.newIntent(context, chapter.mangaId, chapter.id)
+                                    }
+                                    context.startActivity(intent)
                                 } else {
                                     snackbarHostState.showSnackbar(context.stringResource(MR.strings.no_next_chapter))
                                 }
@@ -215,6 +231,9 @@ data object LibraryTab : Tab {
                         getDisplayMode = { viewModel.getDisplayMode() },
                         getColumnsForOrientation = { viewModel.getColumnsForOrientation(it) },
                         getItemsForCategory = { state.getItemsForCategory(it) },
+                        mediaFilter = state.mediaFilter,
+                        mediaCounts = state.mediaCounts,
+                        onSelectMediaFilter = viewModel::setMediaFilter,
                     )
                 }
             }

@@ -18,6 +18,7 @@ import tachiyomi.core.common.preference.getAndSet
 import tachiyomi.domain.category.interactor.SetDisplayMode
 import tachiyomi.domain.category.interactor.SetSortModeForCategory
 import tachiyomi.domain.category.model.Category
+import tachiyomi.domain.ebook.model.LibraryMediaFilter
 import tachiyomi.domain.library.model.LibraryDisplayMode
 import tachiyomi.domain.library.model.LibrarySort
 import tachiyomi.domain.library.service.LibraryPreferences
@@ -60,6 +61,10 @@ class LibrarySettingsViewModel(
 
     fun setDisplayMode(mode: LibraryDisplayMode) {
         setDisplayMode.await(mode)
+    }
+
+    fun setMediaFilter(filter: LibraryMediaFilter) {
+        libraryPreferences.libraryMediaFilter.set(filter)
     }
 
     fun setSort(category: Category?, mode: LibrarySort.Type, direction: LibrarySort.Direction) {

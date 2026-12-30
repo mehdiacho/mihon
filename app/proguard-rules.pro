@@ -78,6 +78,24 @@
 
 # XmlUtil
 -keep public enum nl.adaptivity.xmlutil.EventType { *; }
+-keep class nl.adaptivity.xmlutil.** { *; }
+-keep interface nl.adaptivity.xmlutil.** { *; }
+
+# PDFBox-Android (ebook PDF metadata/outline/text extraction)
+-keep class com.tom_roush.pdfbox.** { *; }
+-keep interface com.tom_roush.pdfbox.** { *; }
+-dontwarn com.tom_roush.pdfbox.**
+-dontwarn java.awt.**
+-dontwarn javax.imageio.**
+
+# Ebook WebView JavascriptInterface bridge
+-keepattributes JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class eu.kanade.tachiyomi.ui.reader.ebook.** {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
 # Firebase
 -keep class com.google.firebase.installations.** { *; }

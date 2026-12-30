@@ -7,6 +7,10 @@ plugins {
 
 android {
     namespace = "tachiyomi.source.local"
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 kotlin {
@@ -21,6 +25,7 @@ dependencies {
 
     implementation(projects.core.archive)
     implementation(projects.core.common)
+    implementation(projects.core.ebook)
     implementation(projects.coreMetadata)
     implementation(projects.domain)
 
@@ -33,4 +38,8 @@ dependencies {
     implementation(libs.jsoup)
 
     implementation(libs.kotlinx.datetime)
+
+    testImplementation(libs.bundles.test)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
