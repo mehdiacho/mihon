@@ -1,19 +1,26 @@
 package eu.kanade.presentation.category
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import eu.kanade.presentation.category.components.CategoryFloatingActionButton
 import eu.kanade.presentation.category.components.CategoryListItem
 import eu.kanade.presentation.components.AppBar
@@ -32,6 +39,7 @@ import tachiyomi.presentation.core.util.plus
 @Composable
 fun CategoryScreen(
     state: CategoryScreenState.Success,
+    onSelectMediaType: (Long) -> Unit,
     onClickCreate: () -> Unit,
     onClickRename: (Category) -> Unit,
     onClickDelete: (Category) -> Unit,
@@ -54,22 +62,48 @@ fun CategoryScreen(
             )
         },
     ) { paddingValues ->
-        if (state.isEmpty) {
-            EmptyScreen(
-                stringRes = MR.strings.information_empty_category,
-                modifier = Modifier.padding(paddingValues),
-            )
-            return@Scaffold
-        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = MaterialTheme.padding.medium, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = state.selectedMediaType == Category.MEDIA_TYPE_MANGA,
+                    onClick = { onSelectMediaType(Category.MEDIA_TYPE_MANGA) },
+                    label = { Text("Manga") },
+                    shape = CircleShape,
+                )
+                FilterChip(
+                    selected = state.selectedMediaType == Category.MEDIA_TYPE_EBOOK,
+                    onClick = { onSelectMediaType(Category.MEDIA_TYPE_EBOOK) },
+                    label = { Text("Books") },
+                    shape = CircleShape,
+                )
+            }
 
-        CategoryContent(
-            categories = state.categories,
-            lazyListState = lazyListState,
-            paddingValues = paddingValues,
-            onClickRename = onClickRename,
-            onClickDelete = onClickDelete,
-            onChangeOrder = onChangeOrder,
-        )
+            if (state.isEmpty) {
+                EmptyScreen(
+                    stringRes = MR.strings.information_empty_category,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                CategoryContent(
+                    categories = state.categories,
+                    lazyListState = lazyListState,
+                    paddingValues = PaddingValues(0.dp),
+                    onClickRename = onClickRename,
+                    onClickDelete = onClickDelete,
+                    onChangeOrder = onChangeOrder,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     }
 }
 
@@ -81,6 +115,7 @@ private fun CategoryContent(
     onClickRename: (Category) -> Unit,
     onClickDelete: (Category) -> Unit,
     onChangeOrder: (Category, Int) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val categoriesState = remember { categories.toMutableStateList() }
     val reorderableState = rememberReorderableLazyListState(lazyListState, paddingValues) { from, to ->
@@ -97,7 +132,7 @@ private fun CategoryContent(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
         state = lazyListState,
         contentPadding = paddingValues +
             topSmallPaddingValues +

@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.ui.library
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.graphics.res.animatedVectorResource
 import androidx.compose.animation.graphics.res.rememberAnimatedVectorPainter
 import androidx.compose.animation.graphics.vector.AnimatedImageVector
@@ -45,16 +47,20 @@ import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import eu.kanade.tachiyomi.ui.reader.ebook.EbookReaderActivity
+import eu.kanade.tachiyomi.ui.reader.ebook.ImportEbook
 import eu.kanade.tachiyomi.util.system.workManager
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import mihon.app.di.appGraph
 import mihon.feature.migration.config.MigrationConfigScreen
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.automirroredrounded.Help
+import mihon.icons.materialsymbols.rounded.Add
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.domain.category.model.Category
+import tachiyomi.domain.ebook.model.LibraryMediaFilter
 import tachiyomi.domain.library.model.LibraryManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.i18n.MR
@@ -96,6 +102,30 @@ data object LibraryTab : Tab {
         val state by viewModel.state.collectAsStateWithLifecycle()
 
         val snackbarHostState = remember { SnackbarHostState() }
+        val importBooksLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenMultipleDocuments(),
+        ) { uris ->
+            if (uris.isEmpty()) return@rememberLauncherForActivityResult
+            scope.launch {
+                val result = context.appGraph.importEbook.importUris(uris)
+                if (result.importedCount > 0) {
+                    if (state.mediaFilter == LibraryMediaFilter.MANGA) {
+                        viewModel.setMediaFilter(LibraryMediaFilter.BOOKS)
+                    }
+                    val msg = if (result.importedCount == 1 && result.firstTitle != null) {
+                        "Imported \"${result.firstTitle}\""
+                    } else {
+                        "Imported ${result.importedCount} books"
+                    }
+                    snackbarHostState.showSnackbar(msg)
+                } else if (result.errors.isNotEmpty()) {
+                    snackbarHostState.showSnackbar(result.errors.first())
+                }
+            }
+        }
+        val onImportBooks: () -> Unit = {
+            importBooksLauncher.launch(ImportEbook.PICKER_MIME_TYPES)
+        }
         val isOneUi9 = LocalIsOneUi9.current
         val topBarState = rememberTopAppBarState()
         val topBarScrollBehavior = if (isOneUi9) {
@@ -148,6 +178,8 @@ data object LibraryTab : Tab {
                             }
                         }
                     },
+                    onClickImportBook = onImportBooks,
+                    showImportBookAction = state.mediaFilter == LibraryMediaFilter.BOOKS,
                     searchQuery = state.searchQuery,
                     onSearchQueryChange = viewModel::search,
                     // For scroll overlay when no tab, or collapsible One UI 9 header
@@ -183,6 +215,11 @@ data object LibraryTab : Tab {
                         stringRes = MR.strings.information_empty_library,
                         modifier = Modifier.padding(contentPadding),
                         actions = listOf(
+                            EmptyScreenAction(
+                                stringRes = MR.strings.action_add,
+                                icon = MaterialSymbols.Rounded.Add,
+                                onClick = onImportBooks,
+                            ),
                             EmptyScreenAction(
                                 stringRes = MR.strings.getting_started_guide,
                                 icon = MaterialSymbols.AutoMirroredRounded.Help,
@@ -253,8 +290,16 @@ data object LibraryTab : Tab {
                     initialSelection = dialog.initialSelection,
                     onDismissRequest = onDismissRequest,
                     onEditCategories = {
+                        val initialType = if (
+                            dialog.manga.isNotEmpty() && dialog.manga.all { it.isEbook } ||
+                            state.mediaFilter == LibraryMediaFilter.BOOKS
+                        ) {
+                            Category.MEDIA_TYPE_EBOOK
+                        } else {
+                            Category.MEDIA_TYPE_MANGA
+                        }
                         viewModel.clearSelection()
-                        navigator.push(CategoryScreen())
+                        navigator.push(CategoryScreen(initialMediaType = initialType))
                     },
                     onConfirm = { include, exclude ->
                         viewModel.clearSelection()

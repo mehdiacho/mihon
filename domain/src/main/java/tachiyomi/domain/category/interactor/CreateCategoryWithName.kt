@@ -19,9 +19,9 @@ class CreateCategoryWithName(
             return sort.type.flag or sort.direction.flag
         }
 
-    suspend fun await(name: String): Result {
+    suspend fun await(name: String, mediaType: Long = tachiyomi.domain.category.model.Category.MEDIA_TYPE_MANGA): Result {
         return try {
-            categoryRepository.insert(NewCategory(name = name, flags = initialFlags))
+            categoryRepository.insert(NewCategory(name = name, flags = initialFlags, mediaType = mediaType))
             Result.Success
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e)

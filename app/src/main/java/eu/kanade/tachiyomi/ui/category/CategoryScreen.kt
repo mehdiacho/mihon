@@ -18,13 +18,19 @@ import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.coroutines.flow.collectLatest
 import tachiyomi.presentation.core.screens.LoadingScreen
 
-class CategoryScreen : Screen() {
+class CategoryScreen(
+    private val initialMediaType: Long = tachiyomi.domain.category.model.Category.MEDIA_TYPE_MANGA,
+) : Screen() {
 
     @Composable
     override fun Content() {
         val context = LocalContext.current
         val navigator = LocalNavigator.currentOrThrow
         val viewModel = metroViewModel<CategoryViewModel>()
+
+        LaunchedEffect(initialMediaType) {
+            viewModel.selectMediaType(initialMediaType)
+        }
 
         val state by viewModel.state.collectAsStateWithLifecycle()
 
@@ -37,6 +43,7 @@ class CategoryScreen : Screen() {
 
         CategoryScreen(
             state = successState,
+            onSelectMediaType = viewModel::selectMediaType,
             onClickCreate = { viewModel.showDialog(CategoryDialog.Create) },
             onClickRename = { viewModel.showDialog(CategoryDialog.Rename(it)) },
             onClickDelete = { viewModel.showDialog(CategoryDialog.Delete(it)) },
