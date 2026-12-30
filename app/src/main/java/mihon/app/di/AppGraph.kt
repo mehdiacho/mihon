@@ -35,6 +35,7 @@ import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegateImpl
 import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
+import eu.kanade.tachiyomi.ui.reader.ebook.ImportEbook
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.setting.track.BaseOAuthLoginActivity
 import eu.kanade.tachiyomi.ui.webview.WebViewActivity
@@ -118,6 +119,7 @@ interface AppGraph : ViewModelGraph {
     val remoteMirror: RemoteMirror
     val remoteIndex: RemoteIndex
     val remoteClientProvider: RemoteClientProvider
+    val importEbook: ImportEbook
     val remoteHealth: RemoteHealth
     val mirrorExistingDownloads: MirrorExistingDownloads
     val remoteIndexSweep: RemoteIndexSweep

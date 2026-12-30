@@ -23,7 +23,9 @@ class CategoriesRestorer(
         val newCategories = backupCategories
             .filter { it.name !in dbCategoryNames }
             .sortedBy { it.order }
-        categoryRepository.insertAll(newCategories.map { NewCategory(name = it.name, flags = it.flags) })
+        categoryRepository.insertAll(
+            newCategories.map { NewCategory(name = it.name, flags = it.flags, mediaType = it.mediaType) },
+        )
 
         val flags = buildSet {
             dbCategories.mapTo(this) { it.flags }

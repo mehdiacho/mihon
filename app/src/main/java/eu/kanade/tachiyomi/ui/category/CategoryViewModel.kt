@@ -47,21 +47,30 @@ class CategoryViewModel(
     val events = _events.receiveAsFlow()
 
     private val dialog = MutableStateFlow<CategoryDialog?>(null)
+    private val selectedMediaType = MutableStateFlow(Category.MEDIA_TYPE_MANGA)
 
     val state: StateFlow<CategoryScreenState> = combine(
         getCategories.subscribe(),
         dialog,
-    ) { categories, dialog ->
+        selectedMediaType,
+    ) { categories, dialog, mediaType ->
         CategoryScreenState.Success(
-            categories = categories.filterNot(Category::isSystemCategory),
+            categories = categories.filter { !it.isSystemCategory && it.mediaType == mediaType },
+            allCategories = categories.filterNot(Category::isSystemCategory),
+            selectedMediaType = mediaType,
             dialog = dialog,
         )
     }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5.seconds), CategoryScreenState.Loading)
 
+    fun selectMediaType(mediaType: Long) {
+        selectedMediaType.update { mediaType }
+    }
+
     fun createCategory(name: String) {
+        val mediaType = selectedMediaType.value
         viewModelScope.launch {
-            when (createCategoryWithName.await(name)) {
+            when (createCategoryWithName.await(name, mediaType)) {
                 is CreateCategoryWithName.Result.InternalError -> _events.send(CategoryEvent.InternalError)
                 else -> {}
             }
@@ -124,6 +133,8 @@ sealed interface CategoryScreenState {
     @Immutable
     data class Success(
         val categories: List<Category>,
+        val allCategories: List<Category> = categories,
+        val selectedMediaType: Long = Category.MEDIA_TYPE_MANGA,
         val dialog: CategoryDialog? = null,
     ) : CategoryScreenState {
 

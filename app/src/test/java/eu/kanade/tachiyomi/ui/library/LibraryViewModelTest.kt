@@ -280,9 +280,9 @@ class LibraryViewModelTest {
         assertEquals(LibraryViewModel.MediaCounts(all = 4, manga = 2, books = 2), booksState.mediaCounts)
         assertEquals(listOf(3L, 4L), booksState.libraryData.favorites.map { it.id }.sorted())
         assertTrue(booksState.libraryData.favorites.all { it.isEbook })
-        // Reading has book1 -> 1; Sci-Fi has book1, book2 -> 2
-        assertEquals(1, booksState.getItemCountForCategory(readingCategory))
-        assertEquals(2, booksState.getItemCountForCategory(scifiCategory))
+        // Manga categories are excluded from Books view; books fall back to Default (0L)
+        assertTrue(booksState.displayedCategories.none { it.id == readingCategory.id || it.id == scifiCategory.id })
+        assertEquals(2, booksState.getItemCountForCategory(defaultCategory))
     }
 
     @Test

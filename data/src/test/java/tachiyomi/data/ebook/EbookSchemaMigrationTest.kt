@@ -63,8 +63,17 @@ class EbookSchemaMigrationTest {
     }
 
     @Test
-    fun `schema version is 21`() {
-        assertEquals(21L, Database.Schema.version)
+    fun `schema version is 22`() {
+        assertEquals(22L, Database.Schema.version)
+    }
+
+    @Test
+    fun `v21 to v22 migration adds media_type to category`() = runTest {
+        val driver = RecordingSqlDriver()
+        Database.Schema.awaitMigrate(driver, 21L, 22L)
+
+        val joined = driver.executedSql.joinToString("\n")
+        assertTrue(joined.contains("ALTER TABLE category ADD COLUMN media_type INTEGER NOT NULL DEFAULT 0"))
     }
 
     @Test

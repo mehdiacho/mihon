@@ -174,7 +174,16 @@ class LibraryViewModel(
             books = favorites.count { it.isEbook },
         )
         val mediaScopedFavorites = favorites.applyMediaFilter(mediaFilter)
-        val showSystemCategory = mediaScopedFavorites.any { it.libraryManga.categories.contains(0) }
+        val scopedCategories = when (mediaFilter) {
+            LibraryMediaFilter.MANGA -> categories.filter { it.isSystemCategory || !it.isBookCategory }
+            LibraryMediaFilter.BOOKS -> categories.filter { it.isSystemCategory || it.isBookCategory }
+            LibraryMediaFilter.ALL -> categories
+        }
+        val scopedCategoryIds = scopedCategories.mapTo(HashSet()) { it.id }
+        val showSystemCategory = mediaScopedFavorites.any { item ->
+            item.libraryManga.categories.contains(0) ||
+                item.libraryManga.categories.none { it in scopedCategoryIds }
+        }
         val filteredFavorites = mediaScopedFavorites
             .applyFilters(tracksMap, trackingFilters, itemPreferences)
             .let { libraryItems ->
@@ -191,7 +200,7 @@ class LibraryViewModel(
             showSystemCategory = showSystemCategory,
             mediaFilter = mediaFilter,
             mediaCounts = mediaCounts,
-            categories = categories,
+            categories = scopedCategories,
             favorites = filteredFavorites,
             tracksMap = tracksMap,
             loggedInTrackerIds = trackingFilters.keys,
@@ -324,9 +333,15 @@ class LibraryViewModel(
         showSystemCategory: Boolean,
     ): Map<Category, List</* LibraryItem */ Long>> {
         val groupCache = mutableMapOf</* Category */ Long, MutableList</* LibraryItem */ Long>>()
+        val visibleCategoryIds = categories.mapTo(HashSet()) { it.id }
         forEach { item ->
-            item.libraryManga.categories.forEach { categoryId ->
-                groupCache.getOrPut(categoryId) { mutableListOf() }.add(item.id)
+            val matched = item.libraryManga.categories.filter { it in visibleCategoryIds }
+            if (matched.isEmpty()) {
+                groupCache.getOrPut(Category.UNCATEGORIZED_ID) { mutableListOf() }.add(item.id)
+            } else {
+                matched.forEach { categoryId ->
+                    groupCache.getOrPut(categoryId) { mutableListOf() }.add(item.id)
+                }
             }
         }
         return categories.filter { showSystemCategory || !it.isSystemCategory }
@@ -809,8 +824,15 @@ class LibraryViewModel(
             // Create a copy of selected manga
             val mangaList = selectedManga
 
-            // Hide the default category because it has a different behavior than the ones from db.
-            val categories = state.value.displayedCategories.filter { it.id != 0L }
+            // Scope categories to the selected media type (books vs manga) when homogeneous.
+            val allUserCategories = getCategories.await().filterNot { it.isSystemCategory }
+            val allBooks = mangaList.isNotEmpty() && mangaList.all { it.isEbook }
+            val allManga = mangaList.isNotEmpty() && mangaList.all { !it.isEbook }
+            val categories = when {
+                allBooks -> allUserCategories.filter { it.isBookCategory }
+                allManga -> allUserCategories.filterNot { it.isBookCategory }
+                else -> allUserCategories
+            }
 
             val mangaCategoryIds = mangaList.map { getCategoryIds(it) }
             val common = mangaCategoryIds.reduceOrNull { set1, set2 -> set1 intersect set2 }.orEmpty()

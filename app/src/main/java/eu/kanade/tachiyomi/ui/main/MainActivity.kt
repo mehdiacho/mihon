@@ -93,6 +93,7 @@ import eu.kanade.tachiyomi.ui.deeplink.DeepLinkScreen
 import eu.kanade.tachiyomi.ui.home.HomeScreen
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import eu.kanade.tachiyomi.ui.more.NewUpdateScreen
+import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.ui.more.OnboardingScreen
 import eu.kanade.tachiyomi.ui.setting.SettingsScreen
 import eu.kanade.tachiyomi.util.system.dpToPx
@@ -720,6 +721,20 @@ class MainActivity : BaseActivity() {
                     intent.data?.getQueryParameter("url")?.let { repoUrl ->
                         navigator.popUntilRoot()
                         navigator.push(ExtensionStoresScreen(repoUrl))
+                    }
+                }
+                // Fork: Open ebook directly from Files / Downloads / Browser
+                else if (intent.data != null && (intent.scheme == "content" || intent.scheme == "file")) {
+                    val bookUri = intent.data!!
+                    lifecycleScope.launch {
+                        val result = appGraph.importEbook.importUris(listOf(bookUri))
+                        val mangaId = result.firstMangaId
+                        if (mangaId != null) {
+                            navigator.popUntilRoot()
+                            navigator.push(MangaScreen(mangaId))
+                        } else if (result.errors.isNotEmpty()) {
+                            toast(result.errors.first())
+                        }
                     }
                 }
                 null
